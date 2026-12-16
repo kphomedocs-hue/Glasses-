@@ -5,6 +5,7 @@ Not production Android code; a consumptive GET may irreversibly lose a remote
 original before a complete local payload exists. This model fails closed.
 """
 import argparse
+from datetime import date
 import hashlib
 import json
 import os
@@ -35,6 +36,13 @@ def fsync_dir(path):
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def publish_new(source, target):
+    # Same-directory hard links fail on collision. Interrupted cleanup leaves
+    # two names, which recovery deliberately holds for manual review.
+    os.link(source, target, follow_symlinks=False)
+    source.unlink()
 
 
 def validate_file(path, size=None, digest=None):
@@ -92,7 +100,6 @@ class RecoveryLab:
             raise ValueError("Identity must be lowercase opaque SHA-256")
         if not DAY.fullmatch(day):
             raise ValueError("Day format must be yyyy-mm-dd")
-        from datetime import date
         date.fromisoformat(day)
         # Atomic reservation persists before ANY potentially consuming remote GET.
         self.conn.execute("BEGIN IMMEDIATE")
@@ -114,7 +121,13 @@ class RecoveryLab:
         return self.get(opaque)
 
     def paths(self, row):
+        if (not ID.fullmatch(row["id"]) or not DAY.fullmatch(row["day"])
+                or type(row["seq"]) is not int or row["seq"] < 1):
+            raise ValueError("Invalid stored reservation")
+        date.fromisoformat(row["day"])
         daydir = self.root / row["day"]
+        if daydir.is_symlink():
+            raise ValueError("Unsafe archive directory")
         stem = f'{row["seq"]:04d}.jpg'
         return daydir, daydir / stem, daydir / (stem + ".part"), daydir / ("." + stem + ".ready.json")
 
@@ -126,7 +139,7 @@ class RecoveryLab:
         daydir, final, part, marker = self.paths(row)
         daydir.mkdir(exist_ok=True)
         fsync_dir(self.root)
-        if part.exists() or marker.exists() or final.exists():
+        if any(os.path.lexists(p) for p in (part, marker, final, Path(str(marker) + ".tmp"))):
             raise FileExistsError("Refuse overwrite of any existing transfer artifacts")
         size = 0
         sha = hashlib.sha256()
@@ -160,10 +173,10 @@ class RecoveryLab:
             out.write((json.dumps(payload, sort_keys=True) + "\n").encode("ascii"))
             out.flush()
             os.fsync(out.fileno())
-        os.replace(tmp, marker)
+        publish_new(tmp, marker)
         fsync_dir(daydir)
         fault(crash_at, "after_marker")
-        os.replace(part, final)
+        publish_new(part, final)
         fsync_dir(daydir)
         fault(crash_at, "after_rename")
         self._commit(opaque, size, sha.hexdigest())
@@ -194,12 +207,19 @@ class RecoveryLab:
         rows = self.conn.execute("SELECT id FROM imports ORDER BY day,seq").fetchall()
         for (opaque,) in rows:
             row = self.get(opaque)
-            daydir, final, part, marker = self.paths(row)
             try:
-                if not marker.is_file() or marker.is_symlink():
+                if row["state"] not in ("IN_FLIGHT", "COMMITTED"):
+                    raise ValueError("Only active or committed rows can be recovered")
+                daydir, final, part, marker = self.paths(row)
+                if (part.is_symlink() or final.is_symlink() or part.exists() == final.exists()
+                        or os.path.lexists(str(marker) + ".tmp")
+                        or (row["state"] == "COMMITTED" and not final.is_file())):
+                    raise ValueError("Ambiguous or missing local data")
+                if marker.is_symlink() or not marker.is_file() or marker.stat().st_size > 4096:
                     raise ValueError("Missing durable ready marker")
                 payload = json.loads(marker.read_text(encoding="ascii"))
-                if payload.get("schema") != 1 or payload.get("id") != opaque:
+                if (not isinstance(payload, dict) or type(payload.get("schema")) is not int
+                        or payload["schema"] != 1 or payload.get("id") != opaque):
                     raise ValueError("Ready marker identity mismatch")
                 if payload.get("relative") != f'{row["day"]}/{row["seq"]:04d}.jpg':
                     raise ValueError("Ready marker path mismatch")
@@ -213,16 +233,14 @@ class RecoveryLab:
                 if not final.exists():
                     if not validate_file(part, size, digest):
                         raise ValueError("No validated complete staged payload")
-                    os.replace(part, final)
+                    publish_new(part, final)
                     fsync_dir(daydir)
                 if not validate_file(final, size, digest):
                     raise ValueError("Final payload integrity check failed")
-                if row["state"] == "NEEDS_REVIEW":
-                    raise ValueError("Manual-review decisions are never auto-reopened")
                 if row["state"] == "IN_FLIGHT":
                     self._commit(opaque, size, digest)
                 result.append((opaque, "COMMITTED"))
-            except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
+            except (OSError, ValueError, TypeError, KeyError, RecursionError):
                 self._review(opaque)
                 result.append((opaque, "NEEDS_REVIEW"))
         return result

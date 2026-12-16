@@ -132,6 +132,52 @@ class RecoveryLabTest(unittest.TestCase):
         self.assert_review_without_auto_retry(s)
         s.close()
 
+    def test_review_never_promotes_valid_staged_data(self):
+        self.kill_child_at("after_marker")
+        s = self.store()
+        self.addCleanup(s.close)
+        _, final, part, _ = s.paths(s.get(KEY_A))
+        s._review(KEY_A)
+        self.assertEqual(s.recover(), [(KEY_A, "NEEDS_REVIEW")])
+        self.assertTrue(part.exists())
+        self.assertFalse(final.exists())
+
+    def test_non_object_marker_requires_review(self):
+        self.kill_child_at("after_marker")
+        s = self.store()
+        self.addCleanup(s.close)
+        _, _, _, marker = s.paths(s.get(KEY_A))
+        marker.write_text("[]")
+        self.assertEqual(s.recover(), [(KEY_A, "NEEDS_REVIEW")])
+
+    def test_duplicate_files_require_review(self):
+        self.kill_child_at("after_marker")
+        s = self.store()
+        self.addCleanup(s.close)
+        _, final, part, _ = s.paths(s.get(KEY_A))
+        final.write_bytes(part.read_bytes())
+        self.assertEqual(s.recover(), [(KEY_A, "NEEDS_REVIEW")])
+        self.assertTrue(part.exists())
+
+    def test_invalid_state_cannot_promote(self):
+        self.kill_child_at("after_marker")
+        s = self.store()
+        self.addCleanup(s.close)
+        _, final, part, _ = s.paths(s.get(KEY_A))
+        with s.conn:
+            s.conn.execute("UPDATE imports SET state='UNKNOWN'")
+        self.assertEqual(s.recover(), [(KEY_A, "NEEDS_REVIEW")])
+        self.assertTrue(part.exists())
+        self.assertFalse(final.exists())
+
+    def test_invalid_stored_day_requires_review(self):
+        self.kill_child_at("after_marker")
+        s = self.store()
+        self.addCleanup(s.close)
+        with s.conn:
+            s.conn.execute("UPDATE imports SET day='../outside'")
+        self.assertEqual(s.recover(), [(KEY_A, "NEEDS_REVIEW")])
+
     def test_tampered_ready_marker_cannot_promote(self):
         self.kill_child_at("after_marker")
         s = self.store()
@@ -211,7 +257,7 @@ class RecoveryLabTest(unittest.TestCase):
     def test_refuses_jpeg_shaped_truncation_even_with_eoi(self):
         s = self.store()
         s.reserve(KEY_A, DAY)
-        short_jpeg = b"\\xff\\xd8\\xff" + b"short" + b"\\xff\\xd9"
+        short_jpeg = b"\xff\xd8\xff" + b"short" + b"\xff\xd9"
         with self.assertRaises(ValueError):
             s.ingest_synthetic_chunks(KEY_A, [short_jpeg],
                 expected_size=len(short_jpeg)+10, transfer_complete=True)
