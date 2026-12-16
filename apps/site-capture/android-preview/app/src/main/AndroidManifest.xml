@@ -3,6 +3,8 @@
     <!-- Explicitly NO uses-permission. This preview NEVER accesses glasses. -->
     <application
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/local_data_rules"
+        android:icon="@mipmap/ic_launcher"
         android:usesCleartextTraffic="false"
         android:label="K Site Capture - Offline Preview"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">

@@ -1,0 +1,10 @@
+<resources>
+    <string name="lab_title">K G1 / ANDROID SYNTHETIC LAB</string>
+    <string name="lab_note">This test uses locally generated data. Glasses and network access are disabled. G6A OPEN · G6B BLOCKED.</string>
+    <string name="idle">Local test has not run.</string>
+    <string name="run_check">Run synthetic private-storage self-check</string>
+    <string name="checking">Checking local policy and private storage…</string>
+    <string name="check_pass">SYNTHETIC PASS&#58; %1$s</string>
+    <string name="check_fail">SYNTHETIC FAIL&#58; %1$s</string>
+    <string name="check_error">The local check could not finish.</string>
+</resources>

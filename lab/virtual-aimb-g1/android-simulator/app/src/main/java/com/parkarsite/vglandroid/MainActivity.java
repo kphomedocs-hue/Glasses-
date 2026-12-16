@@ -16,28 +16,27 @@ public final class MainActivity extends Activity {
         int px=(int)(24*getResources().getDisplayMetrics().density);
         root.setPadding(px,px,px,px);
         var title=new TextView(this);
-        title.setText("K G1 / ANDROID SYNTHETIC LAB");
+        title.setText(R.string.lab_title);
         title.setTextSize(22);
         root.addView(title);
         var note=new TextView(this);
-        note.setText("Local generated fixture only. No Bluetooth, Wi-Fi, Internet, "
-                +"remote GET or glasses access. G6A OPEN; G6B BLOCKED.");
+        note.setText(R.string.lab_note);
         root.addView(note);
         status=new TextView(this);
-        status.setText("Local test not executed.");
+        status.setText(R.string.idle);
         root.addView(status);
         var run=new Button(this);
-        run.setText("Run synthetic private-storage self-check");
+        run.setText(R.string.run_check);
         run.setOnClickListener(v->{
             run.setEnabled(false);
-            status.setText("Local policy and private storage check");
+            status.setText(R.string.checking);
             new Thread(()->{
                 String text;
                 try{
                     var result=AndroidHarnessController.run(getApplicationContext());
-                    text=(result.allPassed()?"SYNTHETIC PASS: ":"SYNTHETIC FAIL: ")
-                            +result.summary();
-                }catch(Exception error){text="SYNTHETIC FAIL: local test could not complete";}
+                    text=getString(result.allPassed()?R.string.check_pass:R.string.check_fail,
+                            result.summary());
+                }catch(Exception error){text=getString(R.string.check_error);}
                 final String output=text;
                 runOnUiThread(()->{
                     if(!isFinishing()&&!isDestroyed()){
