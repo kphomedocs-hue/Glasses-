@@ -31,6 +31,10 @@ public final class CoreSelfTest {
     }
 
     static void testNumbering(){
+        for(String name:List.of("2147483647.jpg","999999999999.mp4")){
+            try { NumberingPolicy.nextNumber(List.of(name)); fail("counter overflow"); }
+            catch(IllegalArgumentException expected) {}
+        }
         int n=NumberingPolicy.nextNumber(List.of("0001.jpg","0002.opus","0004.mp4","note.txt"));
         if(n!=5) fail("shared daily counter");
         if(!"0005.jpg".equals(NumberingPolicy.fileName(5,MediaKind.JPG))) fail("filename");

@@ -23,10 +23,11 @@ public final class NumberingPolicy {
             Matcher m=NUMBERED.matcher(name);
             if(m.matches()){
                 try{ max=Math.max(max,Integer.parseInt(m.group(1))); }
-                catch(NumberFormatException ignored){}
+                catch (NumberFormatException invalid) { throw new IllegalArgumentException("Archive number too large", invalid); }
             }
         }
-        return max+1;
+        if (max == Integer.MAX_VALUE) throw new IllegalArgumentException("Daily numbering exhausted");
+        return max + 1;
     }
 
     public static String fileName(int number, MediaKind kind){

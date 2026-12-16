@@ -27,7 +27,8 @@ public final class MixedMediaRecoveryStore {
     public interface Source { void writeOnce(OutputStream out) throws Exception; }
     public interface Fault { void reached(Barrier at) throws Exception; }
     public record Ticket(String opaqueId,Kind kind,String relativePath,State state,
-                         long firstSeenEpochMs,long captureEpochMs,long bytes,String digest) {}
+                         long firstSeenEpochMs,long captureEpochMs,long bytes,String digest,
+                         Integer originalOffsetSeconds) {}
     public record Result(String opaqueId, Recovery outcome) {}
     private static final long CAP=33_554_432L;
     private static final int METADATA_CAP=4096;
@@ -103,6 +104,18 @@ public final class MixedMediaRecoveryStore {
     private static String day(long epoch,ZoneId zone){
         return Instant.ofEpochMilli(epoch).atZone(zone).toLocalDate().toString();
     }
+    // MM3 records the actual offset at reservation, independent of future device settings.
+    // MM2 did not store it. Only accept a calendar day possible for that instant.
+    private static boolean validDay(String path,long firstSeen,Integer offset) {
+        try {
+            LocalDate stored=LocalDate.parse(path.substring(0,10));
+            Instant instant=Instant.ofEpochMilli(firstSeen);
+            if(offset!=null)
+                return stored.equals(instant.atOffset(ZoneOffset.ofTotalSeconds(offset)).toLocalDate());
+            return !stored.isBefore(instant.atOffset(ZoneOffset.MIN).toLocalDate())
+                && !stored.isAfter(instant.atOffset(ZoneOffset.MAX).toLocalDate());
+        } catch(DateTimeException invalid) { return false; }
+    }
     private static String utf8(Path p)throws IOException {
         if(!Files.isRegularFile(p)||Files.size(p)>METADATA_CAP)
             throw new IOException("Invalid transaction file size/type");
@@ -134,18 +147,20 @@ public final class MixedMediaRecoveryStore {
         fsyncDirectory(path.getParent());
     }
     private static String serialize(Ticket t){
-        return "MM2\t"+t.opaqueId()+"\t"+t.kind()+"\t"+t.relativePath()+"\t"+
+        return (t.originalOffsetSeconds()==null?"MM2":"MM3")+"\t"+t.opaqueId()+"\t"+t.kind()+"\t"+t.relativePath()+"\t"+
             t.state()+"\t"+t.firstSeenEpochMs()+"\t"+t.captureEpochMs()+"\t"+
-            t.bytes()+"\t"+t.digest()+"\n";
+            t.bytes()+"\t"+t.digest()+(t.originalOffsetSeconds()==null?"":"\t"+t.originalOffsetSeconds())+"\n";
     }
     private static String receiptText(Ticket t){
-        return "MMRECEIPT2\t"+t.opaqueId()+"\t"+t.kind()+"\t"+t.relativePath()+
+        return (t.originalOffsetSeconds()==null?"MMRECEIPT2":"MMRECEIPT3")+"\t"+t.opaqueId()+"\t"+t.kind()+"\t"+t.relativePath()+
             "\t"+t.firstSeenEpochMs()+"\t"+t.captureEpochMs()+"\t"+
-            t.bytes()+"\t"+t.digest()+"\n";
+            t.bytes()+"\t"+t.digest()+(t.originalOffsetSeconds()==null?"":"\t"+t.originalOffsetSeconds())+"\n";
     }
     private Ticket read(Path path)throws IOException {
         String[] v=utf8(path).stripTrailing().split("\t",-1);
-        if(v.length!=9 || !"MM2".equals(v[0]))throw new IOException("Invalid mixed journal");
+        boolean legacyFormat=v.length==9 && "MM2".equals(v[0]);
+        if(!legacyFormat && (v.length!=10 || !"MM3".equals(v[0])))
+            throw new IOException("Invalid mixed journal");
         requireId(v[1]);
         if(!path.getFileName().toString().equals(v[1]+".txn"))
             throw new IOException("Journal identity mismatch");
@@ -154,15 +169,16 @@ public final class MixedMediaRecoveryStore {
             State state=State.valueOf(v[4]);
             long firstSeen=Long.parseLong(v[5]),captured=Long.parseLong(v[6]),
                 bytes=Long.parseLong(v[7]);
+            Integer offset=legacyFormat?null:Integer.valueOf(v[9]);
             if(firstSeen<0||captured<0||!validRelative(v[3],kind)
-                ||!v[3].startsWith(day(firstSeen,zone)+"/")
+                ||!validDay(v[3],firstSeen,offset) || seq(v[3])<1 || seq(v[3])>Integer.MAX_VALUE
                 ||bytes<0||bytes>CAP || !(v[8].equals("-")||v[8].matches("[0-9a-f]{64}")))
                 throw new IOException("Invalid mixed journal values");
             if((state==State.PREPARED||state==State.FETCH_MAY_HAVE_STARTED)
                 &&(bytes!=0||!v[8].equals("-")))throw new IOException("Invalid pending state");
             if((state==State.VERIFIED||state==State.COMMITTED)
                 &&(bytes<=0||v[8].length()!=64))throw new IOException("Invalid complete state");
-            return new Ticket(v[1],kind,v[3],state,firstSeen,captured,bytes,v[8]);
+            return new Ticket(v[1],kind,v[3],state,firstSeen,captured,bytes,v[8],offset);
         }catch(IllegalArgumentException failure){
             throw new IOException("Invalid mixed journal fields",failure);
         }
@@ -234,6 +250,7 @@ public final class MixedMediaRecoveryStore {
                 return previous;
             }
             String date=day(firstSeenEpochMs,zone);
+            if(date.length()!=10)throw new IOException("Unsupported archive year");
             long max=legacyMaxOrdinal(date);
             try(DirectoryStream<Path> entries=Files.newDirectoryStream(journals,"*.txn")){
                 for(Path file:entries){
@@ -248,7 +265,7 @@ public final class MixedMediaRecoveryStore {
                 try(DirectoryStream<Path> entries=Files.newDirectoryStream(dir)){
                     for(Path file:entries){
                         String name=file.getFileName().toString();
-                        if(name.matches("[0-9]{4,}\\.(jpg|mp4|opus)"))
+                        if(name.matches("(?i)[0-9]{4,}\\.(jpg|jpeg|mp4|opus)"))
                             max=Math.max(max,Long.parseLong(name.substring(0,name.indexOf('.'))));
                     }
                 }
@@ -257,7 +274,7 @@ public final class MixedMediaRecoveryStore {
             String rel=date+"/"+String.format(Locale.ROOT,"%04d",max+1)+"."+extension(kind);
             if(Files.exists(root.resolve(rel)))throw new IOException("Archive collision");
             var ticket=new Ticket(opaqueId,kind,rel,State.PREPARED,firstSeenEpochMs,
-                captureEpochMs,0,"-");
+                captureEpochMs,0,"-",zone.getRules().getOffset(Instant.ofEpochMilli(firstSeenEpochMs)).getTotalSeconds());
             save(ticket);
             return ticket;
         });
@@ -343,7 +360,7 @@ public final class MixedMediaRecoveryStore {
                 throw new IOException("Unresolved prefetch or archive collision");
             var fetching=new Ticket(current.opaqueId(),current.kind(),current.relativePath(),
                 State.FETCH_MAY_HAVE_STARTED,current.firstSeenEpochMs(),
-                current.captureEpochMs(),0,"-");
+                current.captureEpochMs(),0,"-",current.originalOffsetSeconds());
             save(fetching);
             fault.reached(Barrier.AFTER_FETCH_MARK);
             try(FileOutputStream output=new FileOutputStream(quarantine.toFile());
@@ -359,7 +376,7 @@ public final class MixedMediaRecoveryStore {
             String digest=checksum(quarantine);
             var verified=new Ticket(current.opaqueId(),current.kind(),current.relativePath(),
                 State.VERIFIED,current.firstSeenEpochMs(),current.captureEpochMs(),
-                expectedBytes,digest);
+                expectedBytes,digest,current.originalOffsetSeconds());
             save(verified);
             fault.reached(Barrier.AFTER_VERIFIED_JOURNAL);
             Path dest=finalFile(verified);
@@ -373,7 +390,7 @@ public final class MixedMediaRecoveryStore {
             fault.reached(Barrier.AFTER_RECEIPT);
             var completed=new Ticket(verified.opaqueId(),verified.kind(),verified.relativePath(),
                 State.COMMITTED,verified.firstSeenEpochMs(),verified.captureEpochMs(),
-                verified.bytes(),verified.digest());
+                verified.bytes(),verified.digest(),verified.originalOffsetSeconds());
             save(completed);
             return completed;
         });
@@ -413,7 +430,7 @@ public final class MixedMediaRecoveryStore {
                                 writeReceipt(t);
                                 save(new Ticket(t.opaqueId(),t.kind(),t.relativePath(),
                                     State.COMMITTED,t.firstSeenEpochMs(),t.captureEpochMs(),
-                                    t.bytes(),t.digest()));
+                                    t.bytes(),t.digest(),t.originalOffsetSeconds()));
                                 outcome=Recovery.LOCAL_RECOVERED;
                             }
                         }

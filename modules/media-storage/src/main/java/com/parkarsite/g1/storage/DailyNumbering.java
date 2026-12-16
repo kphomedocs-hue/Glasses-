@@ -30,13 +30,14 @@ public final class DailyNumbering {
             if (!ALLOWED.contains(ext)) continue;
             try {
                 max = Math.max(max, Integer.parseInt(m.group(1)));
-            } catch (NumberFormatException ignored) {
-            }
+            } catch (NumberFormatException invalid) { throw new IllegalArgumentException("Archive number too large", invalid); }
         }
+        if (max == Integer.MAX_VALUE) throw new IllegalArgumentException("Daily numbering exhausted");
         return max + 1;
     }
 
     public static String finalName(int number, String extension) {
+        if (number < 1) throw new IllegalArgumentException("Positive number required");
         String normalized = normalizeExtension(extension);
         return String.format(Locale.ROOT, "%04d.%s", number, normalized);
     }

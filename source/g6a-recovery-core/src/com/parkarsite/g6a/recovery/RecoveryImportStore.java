@@ -86,6 +86,7 @@ public final class RecoveryImportStore {
             Path existing = txn(opaqueId);
             if (Files.exists(existing)) return load(existing);
             String day = DATE.format(Instant.ofEpochMilli(firstSeenEpochMs).atZone(zone));
+            if (firstSeenEpochMs < 0 || day.length()!=10) throw new IOException("Invalid first seen date");
             int max = 0;
             try (DirectoryStream<Path> entries = Files.newDirectoryStream(txns, "*.txn")) {
                 for (Path e : entries) {
@@ -95,10 +96,11 @@ public final class RecoveryImportStore {
             }
             Path directory = root.resolve(day);
             if (Files.exists(directory)) {
-                try (DirectoryStream<Path> entries = Files.newDirectoryStream(directory, "*.jpg")) {
+                try (DirectoryStream<Path> entries = Files.newDirectoryStream(directory)) {
                     for (Path e : entries) {
                         String n=e.getFileName().toString();
-                        if (n.matches("[0-9]{4,}\\.jpg")) max = Math.max(max,Integer.parseInt(n.substring(0,n.length()-4)));
+                        if (n.matches("(?i)[0-9]{4,}\\.(jpg|jpeg|mp4|opus)"))
+                            max = Math.max(max,Integer.parseInt(n.substring(0,n.indexOf('.'))));
                     }
                 }
             }

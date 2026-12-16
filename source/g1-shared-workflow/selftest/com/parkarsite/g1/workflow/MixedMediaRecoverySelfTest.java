@@ -175,6 +175,24 @@ public final class MixedMediaRecoverySelfTest {
             &&x.outcome()==MixedMediaRecoveryStore.Recovery.MANUAL_REVIEW),
             "corrupt committed receipt is manual review, no automatic GET");
 
+        var travel=new MixedMediaRecoveryStore(storeRoot,ZoneOffset.UTC);
+        check(travel.committedAndIntact(d),"travel must preserve a near-midnight receipt");
+        check(travel.prepare(d,MixedMediaRecoveryStore.Kind.JPG,after,olderCapture).equals(t4),
+            "original day is stable across a time zone change");
+        var newSlot=travel.prepare(id("AFTER-TRAVEL"),MixedMediaRecoveryStore.Kind.OPUS,after,olderCapture);
+        check(newSlot.relativePath().equals("2026-10-12/0004.opus"),"new reservation uses current local day");
+        var oldRoot=Files.createTempDirectory("legacy-mm2-");
+        var oldStore=new MixedMediaRecoveryStore(oldRoot,ZoneOffset.UTC);
+        String oldId=id("MM2");
+        var oldJournal=oldRoot.resolve(".mixed-journals/"+oldId+".txn");
+        String row="MM2\t"+oldId+"\tJPG\t2026-10-13/0001.jpg\tPREPARED\t"+after+"\t0\t0\t-\n";
+        Files.writeString(oldJournal,row);
+        check(oldStore.prepare(oldId,MixedMediaRecoveryStore.Kind.JPG,after,0).relativePath()
+            .equals("2026-10-13/0001.jpg"),"older format reopens across zones");
+        Files.writeString(oldJournal,row.replace("2026-10-13","2026-10-16"));
+        try { oldStore.recover(); throw new AssertionError("impossible old date"); }
+        catch(IOException expected) {}
+
         var isolate=Files.createTempDirectory("mixed-integrity-");
         var protectedStore=new MixedMediaRecoveryStore(isolate,zone);
         String orphanId=id("MIXED-ORPHAN");
