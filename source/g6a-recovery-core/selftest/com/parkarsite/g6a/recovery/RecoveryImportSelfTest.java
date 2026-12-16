@@ -37,6 +37,13 @@ public final class RecoveryImportSelfTest {
         testMultiEntryReservesUniqueOrdinals();
         testPartDoesNotGoAwayOnRestart();
         testNoRawIdentityInPersistence();
+        withStore("bad-day",(s,p)->{
+            var ticket=s.prepare(id("date"),TIME);
+            Files.writeString(p.resolve(".transactions/"+ticket.opaqueId()+".txn"),
+                "TXN1\t"+ticket.opaqueId()+"\t2026-02-31/0001.jpg\tPREPARED\t0\t-\n");
+            try{s.prepare(id("other"),TIME);throw new AssertionError("impossible day");}
+            catch(IOException expected){}
+        });
         withStore("collision",(s,p)->{
             var t=s.prepare(id("collision"),TIME);
             Path dest=p.resolve(t.relativePath());

@@ -38,6 +38,7 @@ public final class MixedMediaRecoveryStore {
     public MixedMediaRecoveryStore(Path root,ZoneId zone)throws IOException {
         this.root=Objects.requireNonNull(root).toAbsolutePath().normalize();
         this.zone=Objects.requireNonNull(zone);
+        if(Files.isSymbolicLink(this.root))throw new IOException("Unsafe archive root");
         Files.createDirectories(this.root);
         journals=this.root.resolve(".mixed-journals");
         receipts=this.root.resolve(".mixed-receipts");
@@ -76,6 +77,7 @@ public final class MixedMediaRecoveryStore {
 
     private interface Locked<T>{T run()throws Exception;}
     private <T> T exclusive(Locked<T> block)throws Exception{
+        if(Files.isSymbolicLink(root)||Files.isSymbolicLink(lock))throw new IOException("Unsafe archive lock");
         try(FileChannel channel=FileChannel.open(lock,StandardOpenOption.CREATE,StandardOpenOption.WRITE);
             FileLock ignored=channel.lock()){
             return block.run();
@@ -194,29 +196,45 @@ public final class MixedMediaRecoveryStore {
         atomicWrite(file,expected);
     }
     private boolean hasLegacyId(String id)throws IOException{
-        if(Files.exists(legacy)&&!Files.isDirectory(legacy))
-            throw new IOException("Unexpected legacy journal directory");
-        if(Files.exists(legacyReceipts)&&!Files.isDirectory(legacyReceipts))
-            throw new IOException("Unexpected legacy receipt directory");
-        // A legacy receipt with a missing journal is still a NO-GET collision.
-        return Files.exists(journalPath(legacy,id))
-            || Files.exists(legacyReceipts.resolve(id+".receipt"))
-            || Files.exists(legacy.resolve(id+".txn.next"))
-            || Files.exists(legacyReceipts.resolve(id+".receipt.next"))
-            || Files.exists(root.resolve(".quarantine").resolve(id+".part"));
+        Path quarantine=root.resolve(".quarantine");
+        for(Path dir:List.of(legacy,legacyReceipts,quarantine)){
+            if(!Files.notExists(dir,LinkOption.NOFOLLOW_LINKS)&&!Files.isDirectory(dir,LinkOption.NOFOLLOW_LINKS))
+                throw new IOException("Unexpected legacy metadata directory");
+        }
+        // A broken link, unfinished write or unreadable path cannot clear a prior claim.
+        for(Path evidence:List.of(journalPath(legacy,id),legacyReceipts.resolve(id+".receipt"),
+                legacy.resolve(id+".txn.next"),legacyReceipts.resolve(id+".receipt.next"),
+                quarantine.resolve(id+".part"))){
+            if(!Files.notExists(evidence,LinkOption.NOFOLLOW_LINKS))return true;
+        }
+        return false;
     }
     private long legacyMaxOrdinal(String date)throws IOException {
         if(!Files.exists(legacy))return 0;
         if(!Files.isDirectory(legacy))throw new IOException("Unexpected legacy journals");
         long max=0;
-        try(DirectoryStream<Path> entries=Files.newDirectoryStream(legacy,"*.txn")){
+        try(DirectoryStream<Path> entries=Files.newDirectoryStream(legacy)){
             for(Path entry:entries){
+                if(!Files.isRegularFile(entry,LinkOption.NOFOLLOW_LINKS))
+                    throw new IOException("Invalid legacy metadata");
                 String[] v=utf8(entry).stripTrailing().split("\\t",-1);
                 if(v.length!=6 || !v[0].equals("TXN1")
                     || !v[1].matches("[0-9a-f]{64}")
                     || !entry.getFileName().toString().equals(v[1]+".txn")
                     || !v[2].matches("[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9]{4,}\\.jpg"))
                     throw new IOException("Unrecognized legacy ledger; migration blocked");
+                try{
+                    LocalDate.parse(v[2].substring(0,10));
+                    long number=seq(v[2]),bytes=Long.parseLong(v[4]);
+                    State state=State.valueOf(v[3]);
+                    boolean pending=state==State.PREPARED||state==State.FETCH_MAY_HAVE_STARTED;
+                    if(number<1||number>Integer.MAX_VALUE
+                            ||(pending ? bytes!=0||!v[5].equals("-")
+                                        : bytes<1||bytes>CAP||!v[5].matches("[0-9a-f]{64}")))
+                        throw new IOException("Inconsistent legacy state");
+                }catch(IllegalArgumentException|DateTimeException invalid){
+                    throw new IOException("Invalid legacy values",invalid);
+                }
                 if(v[2].startsWith(date+"/"))
                     max=Math.max(max,seq(v[2]));
             }
@@ -261,7 +279,7 @@ public final class MixedMediaRecoveryStore {
             }
             Path dir=root.resolve(date);
             if(Files.exists(dir)){
-                if(!Files.isDirectory(dir))throw new IOException("Invalid date directory");
+                if(!Files.isDirectory(dir,LinkOption.NOFOLLOW_LINKS))throw new IOException("Invalid date directory");
                 try(DirectoryStream<Path> entries=Files.newDirectoryStream(dir)){
                     for(Path file:entries){
                         String name=file.getFileName().toString();

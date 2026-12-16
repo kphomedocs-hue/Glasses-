@@ -221,6 +221,20 @@ public final class MixedMediaRecoverySelfTest {
             throw new AssertionError("orphan partial file appeared safe");
         } catch(IOException expected) {}
 
+        Path invalidRoot=Files.createTempDirectory("invalid-legacy-");
+        var invalidStore=new MixedMediaRecoveryStore(invalidRoot,ZoneOffset.UTC);
+        Path invalidJournal=Files.createDirectory(invalidRoot.resolve(".transactions")).resolve(legacyId+".txn");
+        for(String invalidRow:List.of("2026-02-31/0001.jpg\tPREPARED\t0\t-",
+                "2026-10-15/0000.jpg\tPREPARED\t0\t-",
+                "2026-10-15/0001.jpg\tUNKNOWN\t0\t-",
+                "2026-10-15/0001.jpg\tCOMMITTED\t0\t-")){
+            Files.writeString(invalidJournal,"TXN1\t"+legacyId+"\t"+invalidRow+"\n");
+            try{
+                invalidStore.prepare(id("new"),MixedMediaRecoveryStore.Kind.JPG,before,olderCapture);
+                throw new AssertionError("invalid legacy ticket allowed a new reservation");
+            }catch(IOException expected){check(true,"invalid legacy entry rejected");}
+        }
+
         System.out.println("V4-12-MIXED-DURABLE PASS ("+checks+" assertions)");
     }
 }

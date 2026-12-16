@@ -31,6 +31,7 @@ public final class RecoveryImportStore {
     public RecoveryImportStore(Path root, ZoneId zone) throws IOException {
         this.root = root.toAbsolutePath().normalize();
         this.zone = Objects.requireNonNull(zone);
+        if(Files.isSymbolicLink(this.root))throw new IOException("Unsafe archive root");
         Files.createDirectories(this.root);
         this.txns = this.root.resolve(".transactions");
         this.receipts = this.root.resolve(".receipts");
@@ -72,6 +73,7 @@ public final class RecoveryImportStore {
 
     private interface Locked<T> { T run() throws Exception; }
     private <T> T exclusive(Locked<T> body) throws Exception {
+        if(Files.isSymbolicLink(root)||Files.isSymbolicLink(lock))throw new IOException("Unsafe archive lock");
         try (FileChannel channel = FileChannel.open(lock, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
              FileLock ignored = channel.lock()) {
             return body.run();
@@ -96,6 +98,7 @@ public final class RecoveryImportStore {
             }
             Path directory = root.resolve(day);
             if (Files.exists(directory)) {
+                if(!Files.isDirectory(directory,LinkOption.NOFOLLOW_LINKS))throw new IOException("Invalid date directory");
                 try (DirectoryStream<Path> entries = Files.newDirectoryStream(directory)) {
                     for (Path e : entries) {
                         String n=e.getFileName().toString();
@@ -281,12 +284,14 @@ public final class RecoveryImportStore {
         if(!path.getFileName().toString().equals(p[1]+".txn"))throw new IOException("Identity/file mismatch");
         if(!p[2].matches("[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9]{4,}\\.jpg"))throw new IOException("Unsafe archive path");
         try{
+            LocalDate.parse(p[2].substring(0,10));
+            if(ordinal(p[2])<1)throw new IOException("Invalid daily ordinal");
             State state=State.valueOf(p[3]); long bytes=Long.parseLong(p[4]);
             if(bytes<0||bytes>MAX_BYTES|| !(p[5].equals("-")||p[5].matches("[0-9a-f]{64}")))throw new IOException("Unsafe state data");
             if((state==State.PREPARED||state==State.FETCH_MAY_HAVE_STARTED) && !(bytes==0&&p[5].equals("-")))throw new IOException("Invalid pending state");
             if((state==State.VERIFIED||state==State.COMMITTED) && !(bytes>0&&p[5].length()==64))throw new IOException("Invalid verified state");
             return new Ticket(p[1],p[2],state,bytes,p[5]);
-        }catch(IllegalArgumentException e){throw new IOException("Invalid transaction values",e);}
+        }catch(IllegalArgumentException|DateTimeException e){throw new IOException("Invalid transaction values",e);}
     }
     private static int ordinal(String relativePath){String n=relativePath.substring(relativePath.indexOf('/')+1,relativePath.length()-4);return Integer.parseInt(n);}
     private static void requireId(String id){if(id==null||!id.matches("[0-9a-f]{64}"))throw new IllegalArgumentException("Only opaque SHA256 identities allowed");}
