@@ -1,5 +1,15 @@
 # LATEST CHECKPOINT
 
+## Current decision · 17 December 2026
+
+**G6A OPEN · G6B BLOCKED · C3 NO-GO · C1 HOLD · C2 BLOCKED · C4 BLOCKED**
+
+Preserve the originals on the glasses. Live transfer stays disabled. No physical tests, media GET, new BLE commands, experimental APK installations or outreach. The [current handover](00_NEXT_CHAT_HANDOVER.md) supersedes earlier candidate and test instructions.
+
+- [V5.8 evidence and alternatives](docs/research/V5_8_INVENTORY_BEFORE_GROUP_REMOVAL_2026-12-17.md) finds that the phone recorded 11 images during EXIT before requesting group removal. The subsequent fresh catalog lacked the new JPG. GET, stream closure, transfer-dependent EXIT and firmware timing are still unresolved. Catalog absence does not establish erasure. No reviewed option guarantees original retention on this unit.
+- [PR #12](https://github.com/kphomedocs-hue/Glasses-/pull/12) covers [nine repair groups](docs/testing/results/2026-12-16_OFFLINE_CODE_REVIEW.md) and [three more archive defects, 24 historical MM2 cases and two Android builds](docs/testing/results/2026-12-17_ARCHIVE_COMPATIBILITY_AND_ANDROID.md). Do not downgrade a mixed MM2/MM3 archive. API 37 compile and lint results supply no new runtime or hardware evidence.
+- Next evidence to look for in existing records is the exact firmware pair and a corresponding manufacturer specification, or a device trace that distinguishes download completion from catalog changes. Keep all physical gates unchanged.
+
 ## Project
 K Site Capture / AIMB-G1 glasses integration
 
@@ -37,7 +47,9 @@ G6A:
 G6B:
 - **BLOCKED**.
 
-## Most recent physical evidence
+## Historical physical evidence and dated decisions
+
+> Older plans and authorizations below are retained for traceability. The current decision above takes precedence.
 
 ### v0.6.2
 Part 1:
@@ -630,7 +642,7 @@ v0.6.7 physically established:
 - all baseline JPG identities remain;
 - the exact downloaded JPG identity is absent from the fresh catalog.
 
-Therefore, on the tested AIMB-G1 path, **a successful JPG GET consumes/removes the exact transferred JPG from the glasses-side inventory/catalog**.
+The tested session including GET and EXIT was followed by **absence of the transferred entry from the fresh catalog**. Neither the causal event nor physical erasure was established.
 
 Evidence:
 `releases/v0.6.7/builds/run-36898159938-attempt-1/reports/2026-10-01_G6A_V0_6_7_POST_GET_REMOTE_CONSUMPTION_PHYSICAL_PROOF.md`
