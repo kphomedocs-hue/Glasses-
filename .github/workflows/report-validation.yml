@@ -5,6 +5,7 @@ on:
   push:
     paths:
       - "tools/validate_g1_report.py"
+      - "tools/test_validate_g1_report.py"
       - "tools/testdata/g1_report_*.txt"
       - ".github/workflows/report-validation.yml"
 
@@ -36,12 +37,15 @@ jobs:
           CODE=$?
           set -e
           test "$CODE" -eq 2
-          ! grep -q 'secret123' "$RUNNER_TEMP/sanitized.txt"
-          ! grep -q 'G1-PRIVATE-123' "$RUNNER_TEMP/sanitized.txt"
-          ! grep -q '\*\*:\*\*:\*\*:\*\*:' "$RUNNER_TEMP/sanitized.txt"
+          if grep -q 'secret123' "$RUNNER_TEMP/sanitized.txt"; then exit 1; else test "$?" -eq 1 || exit 2; fi
+          if grep -q 'G1-PRIVATE-123' "$RUNNER_TEMP/sanitized.txt"; then exit 1; else test "$?" -eq 1 || exit 2; fi
+          if grep -q '\*\*:\*\*:\*\*:\*\*:' "$RUNNER_TEMP/sanitized.txt"; then exit 1; else test "$?" -eq 1 || exit 2; fi
           grep -q 'Bluetooth address: <redacted>' "$RUNNER_TEMP/sanitized.txt"
           grep -q '<redacted>' "$RUNNER_TEMP/sanitized.txt"
           echo "PASS sensitive report rejection/redaction"
+
+      - name: Test private fields and complete UUIDs
+        run: python3 tools/test_validate_g1_report.py
 
       - name: Syntax check
         run: python3 -m py_compile tools/validate_g1_report.py

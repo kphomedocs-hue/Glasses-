@@ -49,7 +49,7 @@ jobs:
           grep -Fq 'frame[1] = 0x41;' "$JAVA"
           grep -Fq 'RESPONSE_WINDOW_MS = 12_000L' "$JAVA"
           [[ "$(grep -Fc 'writeCharacteristic(' "$JAVA")" -eq 1 ]]
-          ! grep -Eq '0x02[[:space:]]*,[[:space:]]*0x01[[:space:]]*,[[:space:]]*0x04[[:space:]]*,[[:space:]]*0x0[12]' "$JAVA"
+          if grep -Eq '0x02[[:space:]]*,[[:space:]]*0x01[[:space:]]*,[[:space:]]*0x04[[:space:]]*,[[:space:]]*0x0[12]' "$JAVA"; then exit 1; else test "$?" -eq 1 || exit 2; fi
           echo "PASS: G3 single media-count query scope present"
 
       - name: G3 safety audit

@@ -35,7 +35,7 @@ jobs:
         shell: bash
         run: |
           if test -e /dev/kvm; then sudo chmod 666 /dev/kvm; fi
-      - name: Validate visible UI in one API36 emulator
+      - name: Validate visible UI in one API35 emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35

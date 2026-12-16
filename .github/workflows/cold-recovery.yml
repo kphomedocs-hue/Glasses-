@@ -104,7 +104,7 @@ jobs:
         run: |
           set -euo pipefail
           FILE="archive/site-capture/v0.4/app/src/main/java/com/parkarsite/g1capture/g1/RealAimbG1Transport.java"
-          ! grep -Eiq 'de5bf7|192\.168\.|http://|https://|writeCharacteristic|setCharacteristicNotification' "$FILE"
+          if grep -Eiq 'de5bf7|192\.168\.|http://|https://|writeCharacteristic|setCharacteristicNotification' "$FILE"; then exit 1; else test "$?" -eq 1 || exit 2; fi
           grep -q 'UnsupportedOperationException' "$FILE"
           echo "PASS: v0.4 real transport remains non-operational"
 

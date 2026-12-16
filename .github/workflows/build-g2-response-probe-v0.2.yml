@@ -50,8 +50,8 @@ jobs:
           grep -Fq 'OBSERVATION_MS = 30_000L' "$JAVA"
           grep -Fq 'setCharacteristicNotification' "$JAVA"
           grep -Fq 'writeDescriptor' "$JAVA"
-          ! grep -Fq 'writeCharacteristic' "$JAVA"
-          ! grep -Fq 'de5bf72a-d711-4e47-af26-65e3012a5dc7' "$JAVA"
+          if grep -Fq 'writeCharacteristic' "$JAVA"; then exit 1; else test "$?" -eq 1 || exit 2; fi
+          if grep -Fq 'de5bf72a-d711-4e47-af26-65e3012a5dc7' "$JAVA"; then exit 1; else test "$?" -eq 1 || exit 2; fi
           echo "PASS: G2 notification-only scope present"
 
       - name: G2 safety audit
