@@ -11,7 +11,7 @@ It proves:
 - durable part-file -> validation -> final commit;
 - ledger commit only after final-file commit;
 - duplicate prevention across restart;
-- recovery that removes stale .part files and does not promote them.
+- persistent, opaque per-item claims before streaming. Failed attempts retain partial bytes for review across restarts and day changes.
 
 Run:
 ```
@@ -25,7 +25,7 @@ A successful import writes a synced hidden `.source` sidecar containing only the
 
 On restart, the ledger scans sidecars:
 - final file + valid opaque sidecar -> recover the committed ledger entry;
-- sidecar without a completed final file -> remove the stale sidecar;
+- sidecar without a completed final file -> retain evidence and stop for review;
 - no remote filename/path is stored in the sidecar.
 
 This closes the crash window between final-file move and ledger append without exposing the private remote path.
