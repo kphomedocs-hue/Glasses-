@@ -57,6 +57,19 @@ jobs:
         run: |
           set -euo pipefail
           gradle --no-daemon :app:compileDebugJavaWithJavac :app:compileDebugAndroidTestJavaWithJavac :app:processDebugMainManifest
+      - name: Run Android lint without packaging or installing
+        run: |
+          set -euo pipefail
+          gradle --no-daemon :app:lintDebug --console=plain
+          test -s app/build/reports/lint-results-debug.xml
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from collections import Counter
+          issues = ET.parse("app/build/reports/lint-results-debug.xml").findall("issue")
+          print("Lint findings by severity and rule", Counter((i.get("severity"), i.get("id")) for i in issues))
+          if any(i.get("severity") in {"Fatal", "Error"} for i in issues):
+              raise SystemExit("Lint errors require review")
+          PY
       - name: Confirm no APK built and merged permissions absent
         run: |
           set -euo pipefail
