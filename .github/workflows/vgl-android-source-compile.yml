@@ -62,11 +62,14 @@ jobs:
           set -euo pipefail
           gradle --no-daemon :app:lintDebug --console=plain
           test -s app/build/reports/lint-results-debug.xml
+          test -f app/src/main/res/xml/local_data_rules.xml
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
           from collections import Counter
           issues = ET.parse("app/build/reports/lint-results-debug.xml").findall("issue")
           print("Lint findings by severity and rule", Counter((i.get("severity"), i.get("id")) for i in issues))
+          for issue in issues:
+              print(issue.get("id"), issue.get("message", "")[:300])
           if any(i.get("severity") in {"Fatal", "Error"} for i in issues):
               raise SystemExit("Lint errors require review")
           PY
@@ -78,6 +81,8 @@ jobs:
           MERGED=$(find app/build/intermediates -type f -name AndroidManifest.xml | grep -v '/androidTest/' || true)
           test -n "$MERGED"
           for FILE in $MERGED; do
+            grep -Fq 'android:allowBackup="false"' "$FILE"
+            grep -Fq 'android:dataExtractionRules="@xml/local_data_rules"' "$FILE"
             if grep -Eq '<uses-permission|<uses-feature' "$FILE"; then
               echo "ERROR: a merged manifest added unsafe hardware permissions"
               exit 1

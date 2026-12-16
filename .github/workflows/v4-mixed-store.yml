@@ -3,6 +3,9 @@ on:
   push:
     paths:
       - 'source/g1-shared-workflow/**'
+      - 'tools/ArchiveCompatibilityCheck.java'
+      - 'tools/check_archive_compatibility.sh'
+      - 'tools/check_offline_code.sh'
       - '.github/workflows/v4-mixed-store.yml'
   workflow_dispatch:
 permissions:
@@ -12,6 +15,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -22,3 +28,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/classes"
           javac --release 17 -d "$RUNNER_TEMP/classes" source/g1-shared-workflow/src/com/parkarsite/g1/workflow/MixedMediaRecoveryStore.java source/g1-shared-workflow/selftest/com/parkarsite/g1/workflow/MixedMediaRecoverySelfTest.java
           java -cp "$RUNNER_TEMP/classes" com.parkarsite.g1.workflow.MixedMediaRecoverySelfTest
+      - name: Read historical MM2 archives with the current store
+        run: bash tools/check_archive_compatibility.sh
+      - name: Check the offline JVM and Python suites
+        run: bash tools/check_offline_code.sh
