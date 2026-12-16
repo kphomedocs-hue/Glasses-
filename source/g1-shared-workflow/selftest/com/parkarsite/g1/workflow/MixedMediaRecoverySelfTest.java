@@ -145,6 +145,14 @@ public final class MixedMediaRecoverySelfTest {
         check(Files.isRegularFile(legacyDay.resolve("0009.jpg"))
             &&Files.isRegularFile(legacy.resolve(legacyId+".txn")),
             "old source and ledger unmodified");
+        // An old file without a journal still reserves a number. Simulate a recovered
+        // legacy record before exercising other imports on the same archive.
+        try{migration.recover();throw new AssertionError("ownerless file looked safe");}
+        catch(IOException expected){}
+        String recoveredId=id("OLD-NUMBERED-FILE");
+        String hash=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(jpg()));
+        Files.writeString(legacy.resolve(recoveredId+".txn"),
+            "TXN1\t"+recoveredId+"\t2026-10-14/0009.jpg\tCOMMITTED\t"+jpg().length+"\t"+hash+"\n");
         // An uncommitted legacy numbering reservation WITHOUT a final file
         // must still reserve its daily ordinal in the new mixed namespace.
         String pendingId=id("PENDING-LEGACY-JPG");
@@ -235,6 +243,31 @@ public final class MixedMediaRecoverySelfTest {
             }catch(IOException expected){check(true,"invalid legacy entry rejected");}
         }
 
+        Path collisionRoot=Files.createTempDirectory("mixed-slot-");
+        var slots=new MixedMediaRecoveryStore(collisionRoot,zone);
+        var one=slots.prepare(id("one"),MixedMediaRecoveryStore.Kind.JPG,before,0);
+        var other=slots.prepare(id("two"),MixedMediaRecoveryStore.Kind.MP4,before,0);
+        Path otherRow=collisionRoot.resolve(".mixed-journals/"+other.opaqueId()+".txn");
+        Files.writeString(otherRow,Files.readString(otherRow).replace("0002.mp4","0001.mp4"));
+        try{
+            slots.execute(one,jpg().length,out->{throw new AssertionError("duplicate ordinal read");},at->{});
+            throw new AssertionError("duplicate ordinal accepted");
+        }catch(IOException expected){}
+        try{slots.recover();throw new AssertionError("duplicate ordinal on restart");}
+        catch(IOException expected){}
+        check(Files.notExists(collisionRoot.resolve(one.relativePath())),"collision stopped before promotion");
+
+        Path lateRoot=Files.createTempDirectory("mixed-late-file-");
+        var late=new MixedMediaRecoveryStore(lateRoot,zone);
+        var prepared=late.prepare(id("late"),MixedMediaRecoveryStore.Kind.JPG,before,0);
+        Path latePart=lateRoot.resolve(".mixed-parts/"+prepared.opaqueId()+".part");
+        try{
+            late.execute(prepared,jpg().length,out->{throw new AssertionError("late collision read");},at->{
+                if(at==MixedMediaRecoveryStore.Barrier.AFTER_FETCH_MARK)Files.writeString(latePart,"preserve");
+            });
+            throw new AssertionError("late partial overwritten");
+        }catch(IOException expected){}
+        check(Files.readString(latePart).equals("preserve"),"late partial bytes survive");
         System.out.println("V4-12-MIXED-DURABLE PASS ("+checks+" assertions)");
     }
 }

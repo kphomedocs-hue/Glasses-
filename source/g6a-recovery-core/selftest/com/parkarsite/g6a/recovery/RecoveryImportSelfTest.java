@@ -44,6 +44,23 @@ public final class RecoveryImportSelfTest {
             try{s.prepare(id("other"),TIME);throw new AssertionError("impossible day");}
             catch(IOException expected){}
         });
+        withStore("late-part",(store,p)->{
+            var t=store.prepare(id("late"),TIME);
+            Path part=p.resolve(".quarantine/"+t.opaqueId()+".part");
+            throwsFailure(()->store.execute(t,JPEG.length,out->{throw new AssertionError("late read");},at->{
+                if(at==RecoveryImportStore.Barrier.AFTER_FETCH_MARK)Files.writeString(part,"preserve");
+            }),"unexpected partial before source");
+            check(Files.readString(part).equals("preserve"),"never truncate a late partial");
+        });
+        withStore("duplicate-slot",(store,p)->{
+            var first=store.prepare(id("first"),TIME);
+            var second=store.prepare(id("second"),TIME);
+            Path row=p.resolve(".transactions/"+second.opaqueId()+".txn");
+            Files.writeString(row,Files.readString(row).replace(second.relativePath(),first.relativePath()));
+            throwsFailure(()->store.execute(first,JPEG.length,out->{throw new AssertionError("duplicate read");},at->{}),
+                "conflicting daily reservation");
+            throwsFailure(store::recover,"duplicate reservation during recovery");
+        });
         withStore("collision",(s,p)->{
             var t=s.prepare(id("collision"),TIME);
             Path dest=p.resolve(t.relativePath());
