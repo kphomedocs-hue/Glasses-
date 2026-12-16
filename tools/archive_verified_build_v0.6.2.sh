@@ -2,7 +2,12 @@
 set -euo pipefail
 : "${RUNNER_TEMP:?}"; : "${GITHUB_WORKSPACE:?}"; : "${GITHUB_SHA:?}"; : "${GITHUB_RUN_ID:?}"
 cd "$GITHUB_WORKSPACE"
-git pull --rebase origin main
+# Historical builds must never replace evidence or switch the source revision.
+if [[ -L releases || -e releases/v0.6.2 || -L releases/v0.6.2 ]]; then
+  echo "Refusing to replace frozen releases/v0.6.2" >&2
+  exit 1
+fi
+test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 REL="releases/v0.6.2"
 mkdir -p "$REL/reports"
 # Preserve VERSION_MANIFEST.md and reports/. Refresh top-level build artifacts only.

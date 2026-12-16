@@ -7,7 +7,12 @@ set -euo pipefail
 : "${GITHUB_RUN_ID:?GITHUB_RUN_ID is required}"
 
 cd "$GITHUB_WORKSPACE"
-git pull --rebase origin main
+# Historical builds must never replace evidence or switch the source revision.
+if [[ -L releases || -e releases/v0.2.1 || -L releases/v0.2.1 ]]; then
+  echo "Refusing to replace frozen releases/v0.2.1" >&2
+  exit 1
+fi
+test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 
 SRC_DIR="source/v0.2.1"
 REL_DIR="releases/v0.2.1"

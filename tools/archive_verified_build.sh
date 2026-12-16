@@ -8,8 +8,12 @@ set -euo pipefail
 
 cd "$GITHUB_WORKSPACE"
 
-# Sync documentation/metadata commits that may have landed while CI was building.
-git pull --rebase origin main
+# Historical builds must never replace evidence or switch the source revision.
+if [[ -L releases || -e releases/v0.1 || -L releases/v0.1 ]]; then
+  echo "Refusing to replace frozen releases/v0.1" >&2
+  exit 1
+fi
+test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 
 SOURCE_ZIP="releases/v0.1/K_G1_Discovery_v0_1_source_v4.zip"
 APK_SRC="$RUNNER_TEMP/kg1/out/K_G1_Discovery_v0_1.apk"
