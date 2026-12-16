@@ -2,7 +2,9 @@
 
 16 December 2026 · Base `58147d22dbb5175161171b5562aa0c41bda50a94` · **G6A OPEN · G6B BLOCKED · C3 NO-GO**
 
-The goal is to copy media safely while keeping originals on the glasses. This review covers local correctness, recovery and test integrity. Nothing here establishes whether the device removes, hides or retains an original after a request or session exit. See the [causality matrix](../../research/V5_2_GET_EXIT_CAUSAL_EVIDENCE_MATRIX_2026-10-31.md) and [latest ordering audit](../../research/V5_7_MEDIA_CLOSE_EXIT_ORDERING_AUDIT_2026-10-31.md).
+The goal is to copy media safely while keeping originals on the glasses. This review covers local correctness, recovery and test integrity. Nothing here establishes whether the device removes, hides or retains an original after a request or session exit. See the [causality matrix](../../research/V5_2_GET_EXIT_CAUSAL_EVIDENCE_MATRIX_2026-10-31.md) and [V5.7 ordering audit](../../research/V5_7_MEDIA_CLOSE_EXIT_ORDERING_AUDIT_2026-10-31.md).
+
+Follow-up on 17 December covered [three further archive failures and Android verification](2026-12-17_ARCHIVE_COMPATIBILITY_AND_ANDROID.md). See [V5.8](../../research/V5_8_INVENTORY_BEFORE_GROUP_REMOVAL_2026-12-17.md) for the updated causal ranking.
 
 ## Findings in repair order
 

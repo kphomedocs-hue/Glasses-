@@ -1,12 +1,16 @@
-# VGL Android synthetic emulator — API 36 runtime verified
+# VGL Android simulator
 
-**Latest tested source:** 7495e9bba9a0bcf0323e859fcd19f10902f251c9
+[17 December 2026 verification](../../../docs/testing/results/2026-12-17_ARCHIVE_COMPATIBILITY_AND_ANDROID.md) covers API 37 compilation and lint only. The current simulator has not been installed or run.
+
+## Historical API 36 runtime result
+
+**Source tested on the emulator** 7495e9bba9a0bcf0323e859fcd19f10902f251c9
 **GitHub emulator CI:** https://github.com/kphomedocs-hue/Glasses-/actions/runs/38141611598 — SUCCESS; VGL-EMU-01 PASS, VGL-EMU-02 PASS.
 **Report:** docs/testing/results/2026-10-11_VGL_V3_EMULATOR_ANDROID_RUNTIME_RESULT.md
 **Red team:** docs/testing/VGL_V3_EMULATOR_RED_TEAM_REVIEW_2026-10-11.md
 
 ## Source and simulation boundaries
-This is a separate, simulation-only Android app; it is NOT the shipping K G1 application. It uses SDK 36, Gradle 9.6, Java 17, a distinct application ID and Android API 36 minimum/target. Its Gradle sourceSets compile the SAME real VirtualGlassesCore, VirtualLabPolicies, protocol/peer-identity and RecoveryImportStore source files as the offline lab. There is no copied policy implementation.
+This is a separate, simulation-only Android app; it is NOT the shipping K G1 application. It compiles and targets API 37 with a minimum of API 36, Gradle 9.6, Java 17 and a distinct application ID. Its Gradle sourceSets compile the SAME real VirtualGlassesCore, VirtualLabPolicies, protocol/peer-identity and RecoveryImportStore source files as the offline lab. There is no copied policy implementation.
 
 Its Android manifest requests ZERO permissions. The Android app includes no live Bluetooth, Wi-Fi Direct, network, external storage, media GET or vendor glasses access. The fixture is a generated seven-byte marker-only JPG **not a decodable photograph**.
 
