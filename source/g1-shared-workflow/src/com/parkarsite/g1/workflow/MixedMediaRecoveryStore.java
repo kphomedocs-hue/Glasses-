@@ -46,8 +46,33 @@ public final class MixedMediaRecoveryStore {
         Files.createDirectories(journals);
         Files.createDirectories(receipts);
         Files.createDirectories(parts);
-        lock=this.root.resolve(".mixed-single-writer.lock");
+        lock=this.root.resolve(".single-writer.lock");
     }
+    // Missing journals do not erase evidence of earlier imports. Leave debris for review.
+    private void checkArtifacts() throws IOException {
+        for (Path dir : List.of(journals, receipts, parts)) {
+            String suffix = dir.equals(journals) ? ".txn" : dir.equals(receipts) ? ".receipt" : ".part";
+            if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS))
+                throw new IOException("Invalid archive metadata directory");
+            try (DirectoryStream<Path> entries = Files.newDirectoryStream(dir)) {
+                for (Path entry : entries) {
+                    String name = entry.getFileName().toString();
+                    if (name.length() != 64 + suffix.length() || !name.endsWith(suffix)
+                        || !name.substring(0,64).matches("[0-9a-f]{64}")
+                        || !Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)
+                        || !Files.isRegularFile(journal(name.substring(0,64)), LinkOption.NOFOLLOW_LINKS))
+                        throw new IOException("Orphan or unfinished archive metadata");
+                }
+            }
+        }
+    }
+    private static void checkTarget(Path dest) throws IOException {
+        Path directory = dest.getParent();
+        if ((!Files.notExists(directory, LinkOption.NOFOLLOW_LINKS)
+             && !Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) || Files.isSymbolicLink(dest))
+            throw new IOException("Invalid archive destination");
+    }
+
     private interface Locked<T>{T run()throws Exception;}
     private <T> T exclusive(Locked<T> block)throws Exception{
         try(FileChannel channel=FileChannel.open(lock,StandardOpenOption.CREATE,StandardOpenOption.WRITE);
@@ -159,7 +184,10 @@ public final class MixedMediaRecoveryStore {
             throw new IOException("Unexpected legacy receipt directory");
         // A legacy receipt with a missing journal is still a NO-GET collision.
         return Files.exists(journalPath(legacy,id))
-            || Files.exists(legacyReceipts.resolve(id+".receipt"));
+            || Files.exists(legacyReceipts.resolve(id+".receipt"))
+            || Files.exists(legacy.resolve(id+".txn.next"))
+            || Files.exists(legacyReceipts.resolve(id+".receipt.next"))
+            || Files.exists(root.resolve(".quarantine").resolve(id+".part"));
     }
     private long legacyMaxOrdinal(String date)throws IOException {
         if(!Files.exists(legacy))return 0;
@@ -195,6 +223,7 @@ public final class MixedMediaRecoveryStore {
         if(firstSeenEpochMs<0 || captureEpochMs<0)
             throw new IllegalArgumentException("Negative timestamp");
         return exclusive(()->{
+            checkArtifacts();
             if(hasLegacyId(opaqueId))
                 throw new IOException("Legacy identity exists; manual migration review, no re-fetch");
             if(Files.exists(journal(opaqueId))){
@@ -301,6 +330,7 @@ public final class MixedMediaRecoveryStore {
         Objects.requireNonNull(reservation);Objects.requireNonNull(source);Objects.requireNonNull(fault);
         requireId(reservation.opaqueId());
         return exclusive(()->{
+            checkArtifacts();
             if(hasLegacyId(reservation.opaqueId()))
                 throw new IOException("Legacy identity cannot be reread");
             if(expectedBytes<=0||expectedBytes>CAP)throw new IOException("Invalid expected bytes");
@@ -308,7 +338,8 @@ public final class MixedMediaRecoveryStore {
             if(!current.equals(reservation)||current.state()!=State.PREPARED)
                 throw new IOException("One-shot reservation changed, no repeat");
             Path quarantine=part(current.opaqueId());
-            if(Files.exists(quarantine)||Files.exists(finalFile(current)))
+            checkTarget(finalFile(current));
+            if(Files.exists(receiptPath(current.opaqueId()))||Files.exists(quarantine)||Files.exists(finalFile(current)))
                 throw new IOException("Unresolved prefetch or archive collision");
             var fetching=new Ticket(current.opaqueId(),current.kind(),current.relativePath(),
                 State.FETCH_MAY_HAVE_STARTED,current.firstSeenEpochMs(),
@@ -350,11 +381,13 @@ public final class MixedMediaRecoveryStore {
     /** Reopens and locally promotes bytes only. Does NOT invoke Source. */
     public List<Result> recover()throws Exception{
         return exclusive(()->{
+            checkArtifacts();
             List<Result> results=new ArrayList<>();
             try(DirectoryStream<Path> entries=Files.newDirectoryStream(journals,"*.txn")){
                 for(Path path:entries){
                     Ticket t=read(path);
                     Path quarantined=part(t.opaqueId()),dest=finalFile(t);
+                    checkTarget(dest);
                     Recovery outcome;
                     if(t.state()==State.PREPARED){
                         outcome=Files.exists(quarantined)||Files.exists(dest)
@@ -364,7 +397,9 @@ public final class MixedMediaRecoveryStore {
                         outcome=Recovery.REMOTE_UNCERTAIN;
                     }else if(t.state()==State.VERIFIED){
                         boolean hasPart=Files.exists(quarantined),hasDest=Files.exists(dest);
-                        if(hasPart==hasDest)outcome=Recovery.MANUAL_REVIEW;
+                        if(hasPart==hasDest || (Files.exists(receiptPath(t.opaqueId()))
+                            && (hasPart || !utf8(receiptPath(t.opaqueId())).equals(receiptText(t)))))
+                            outcome=Recovery.MANUAL_REVIEW;
                         else {
                             Path candidate=hasPart?quarantined:dest;
                             if(!matches(candidate,t))outcome=Recovery.MANUAL_REVIEW;
@@ -399,7 +434,9 @@ public final class MixedMediaRecoveryStore {
         requireId(opaqueId);
         return exclusive(()->{
             if(!Files.exists(journal(opaqueId)))return false;
+            checkArtifacts();
             Ticket t=read(journal(opaqueId));
+            checkTarget(finalFile(t));
             return t.state()==State.COMMITTED&&!Files.exists(part(opaqueId))
                 &&Files.exists(receiptPath(opaqueId))
                 &&utf8(receiptPath(opaqueId)).equals(receiptText(t))

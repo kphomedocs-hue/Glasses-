@@ -39,6 +39,37 @@ public final class RecoveryImportStore {
         this.lock = this.root.resolve(".single-writer.lock");
     }
 
+    // Missing journals do not erase evidence of earlier imports. Leave debris for review.
+    private void checkArtifacts() throws IOException {
+        for (Path dir : List.of(txns, receipts, parts)) {
+            String suffix = dir.equals(txns) ? ".txn" : dir.equals(receipts) ? ".receipt" : ".part";
+            if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS))
+                throw new IOException("Invalid archive metadata directory");
+            try (DirectoryStream<Path> entries = Files.newDirectoryStream(dir)) {
+                for (Path entry : entries) {
+                    String name = entry.getFileName().toString();
+                    if (name.length() != 64 + suffix.length() || !name.endsWith(suffix)
+                        || !name.substring(0,64).matches("[0-9a-f]{64}")
+                        || !Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)
+                        || !Files.isRegularFile(txn(name.substring(0,64)), LinkOption.NOFOLLOW_LINKS))
+                        throw new IOException("Orphan or unfinished archive metadata");
+                }
+            }
+        }
+    }
+    private static void checkTarget(Path dest) throws IOException {
+        Path directory = dest.getParent();
+        if ((!Files.notExists(directory, LinkOption.NOFOLLOW_LINKS)
+             && !Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) || Files.isSymbolicLink(dest))
+            throw new IOException("Invalid archive destination");
+    }
+
+    // A mixed archive owns numbering for all kinds after migration.
+    private void rejectMixedRoot() throws IOException {
+        if (Files.exists(root.resolve(".mixed-journals"), LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("Mixed archive requires mixed-media reservations");
+    }
+
     private interface Locked<T> { T run() throws Exception; }
     private <T> T exclusive(Locked<T> body) throws Exception {
         try (FileChannel channel = FileChannel.open(lock, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
@@ -50,6 +81,8 @@ public final class RecoveryImportStore {
     public Ticket prepare(String opaqueId, long firstSeenEpochMs) throws Exception {
         return exclusive(() -> {
             requireId(opaqueId);
+            checkArtifacts();
+            rejectMixedRoot();
             Path existing = txn(opaqueId);
             if (Files.exists(existing)) return load(existing);
             String day = DATE.format(Instant.ofEpochMilli(firstSeenEpochMs).atZone(zone));
@@ -85,8 +118,12 @@ public final class RecoveryImportStore {
             Objects.requireNonNull(ticket);
             requireId(ticket.opaqueId);
             if(expectedBytes<=0 || expectedBytes>MAX_BYTES) throw new IOException("Missing or invalid expected length; no remote fetch");
+            rejectMixedRoot();
             Ticket current=load(txn(ticket.opaqueId));
-            if (!current.relativePath.equals(ticket.relativePath) || current.state != State.PREPARED)
+            checkArtifacts();
+            checkTarget(finalPath(current.relativePath));
+            if (!current.equals(ticket) || current.state != State.PREPARED
+                || Files.exists(receiptFile(current.opaqueId)) || Files.exists(finalPath(current.relativePath)))
                 throw new IOException("Fetch not allowed for nonprepared/changed ticket");
             Path part=part(current.opaqueId);
             if (Files.exists(part)) throw new IOException("Unexpected partial file; fail closed");
@@ -127,12 +164,14 @@ public final class RecoveryImportStore {
     /** Recovery can promote a validated local file; it NEVER invokes Source or retries a remote fetch. */
     public List<RecoveryResult> recover() throws Exception {
         return exclusive(() -> {
+            checkArtifacts();
             List<RecoveryResult> results=new ArrayList<>();
             try(DirectoryStream<Path> files=Files.newDirectoryStream(txns,"*.txn")) {
                 for(Path path:files) {
                     Ticket t=load(path);
                     Path part=part(t.opaqueId);
                     Path fin=finalPath(t.relativePath);
+                    checkTarget(fin);
                     switch(t.state) {
                         case PREPARED -> {
                             if(Files.exists(part)||Files.exists(fin)||Files.exists(receiptFile(t.opaqueId)))
@@ -151,6 +190,11 @@ public final class RecoveryImportStore {
                                     results.add(new RecoveryResult(t.opaqueId,Disposition.MANUAL_REVIEW,"verified candidate integrity mismatch"));
                                     break;
                                 }
+                                if (Files.exists(receiptFile(t.opaqueId)) && (Files.exists(part)
+                                        || !readUtf8(receiptFile(t.opaqueId)).equals(serializeReceipt(t)))) {
+                                    results.add(new RecoveryResult(t.opaqueId,Disposition.MANUAL_REVIEW,"unexpected receipt"));
+                                    break;
+                                }
                                 if(Files.exists(part)) {
                                     Files.createDirectories(fin.getParent());
                                     forceDirectory(root);
@@ -166,6 +210,10 @@ public final class RecoveryImportStore {
                             if(!Files.exists(fin)||Files.exists(part)||!matches(fin,t)) {
                                 results.add(new RecoveryResult(t.opaqueId,Disposition.MANUAL_REVIEW,"committed file missing, duplicate or corrupted"));
                             } else {
+                                if (!Files.exists(receiptFile(t.opaqueId))) {
+                                    results.add(new RecoveryResult(t.opaqueId,Disposition.MANUAL_REVIEW,"committed receipt missing"));
+                                    break;
+                                }
                                 receipt(t);
                                 results.add(new RecoveryResult(t.opaqueId,Disposition.COMPLETE,"file and receipt validated"));
                             }
@@ -182,8 +230,10 @@ public final class RecoveryImportStore {
         return exclusive(() -> {
             requireId(id);
             if(!Files.exists(txn(id)))return false;
+            checkArtifacts();
             Ticket t=load(txn(id));
-            return t.state==State.COMMITTED && Files.exists(receiptFile(id))
+            checkTarget(finalPath(t.relativePath));
+            return t.state==State.COMMITTED && !Files.exists(part(id)) && Files.exists(receiptFile(id))
                     && readUtf8(receiptFile(id)).equals(serializeReceipt(t))
                     && matches(finalPath(t.relativePath),t);
         });
@@ -241,7 +291,7 @@ public final class RecoveryImportStore {
     private static void atomicWrite(Path target,String text)throws IOException{
         Path next=target.resolveSibling(target.getFileName()+".next");
         byte[] bytes=text.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        try(FileChannel channel=FileChannel.open(next,StandardOpenOption.CREATE,StandardOpenOption.TRUNCATE_EXISTING,StandardOpenOption.WRITE)) {
+        try(FileChannel channel=FileChannel.open(next,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE)) {
             ByteBuffer buffer=ByteBuffer.wrap(bytes);while(buffer.hasRemaining())channel.write(buffer);
             channel.force(true);
         }

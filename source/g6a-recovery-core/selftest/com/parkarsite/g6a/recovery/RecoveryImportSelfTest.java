@@ -37,6 +37,41 @@ public final class RecoveryImportSelfTest {
         testMultiEntryReservesUniqueOrdinals();
         testPartDoesNotGoAwayOnRestart();
         testNoRawIdentityInPersistence();
+        withStore("collision",(s,p)->{
+            var t=s.prepare(id("collision"),TIME);
+            Path dest=p.resolve(t.relativePath());
+            Files.createDirectories(dest.getParent());
+            Files.writeString(dest,"existing");
+            throwsFailure(()->s.execute(t,JPEG.length,out->{throw new AssertionError("read before collision check");},at->{}),"occupied target");
+            check(Files.readString(dest).equals("existing"),"preserve occupied final");
+        });
+        withStore("orphan",(s,p)->{
+            String key=id("orphan");
+            Path receipt=p.resolve(".receipts/"+key+".receipt");
+            Files.writeString(receipt,"conflict");
+            throwsFailure(()->s.prepare(key,TIME),"orphan receipt blocks duplicate");
+            throwsFailure(s::recover,"orphan receipt must not appear empty");
+            Files.delete(receipt);
+            var t=s.prepare(key,TIME);
+            Path pending=p.resolve(".transactions/"+key+".txn.next");
+            Files.writeString(pending,"pending");
+            throwsFailure(()->s.execute(t,JPEG.length,out->{throw new AssertionError("unresolved write");},at->{}),"pending metadata");
+            check(Files.readString(pending).equals("pending"),"pending write preserved");
+        });
+        withStore("missing-receipt",(s,p)->{
+            String key=id("missing");
+            s.execute(s.prepare(key,TIME),JPEG.length,out->out.write(JPEG),at->{});
+            Path rec=p.resolve(".receipts/"+key+".receipt");
+            Files.delete(rec);
+            check(s.recover().get(0).disposition()==RecoveryImportStore.Disposition.MANUAL_REVIEW
+                &&!Files.exists(rec),"missing committed receipt requires review");
+        });
+        withStore("duplicate-part",(s,p)->{
+            String key=id("dup");
+            s.execute(s.prepare(key,TIME),JPEG.length,out->out.write(JPEG),at->{});
+            Files.write(p.resolve(".quarantine/"+key+".part"),JPEG);
+            check(!s.isCommittedAndIntact(key),"extra partial blocks clean receipt");
+        });
         System.out.println("PASS G6A CONSUMPTIVE RECOVERY SELFTEST assertions="+assertions);
     }
     private static void testSuccessAndRepeatedOpen()throws Exception{

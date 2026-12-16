@@ -175,6 +175,34 @@ public final class MixedMediaRecoverySelfTest {
             &&x.outcome()==MixedMediaRecoveryStore.Recovery.MANUAL_REVIEW),
             "corrupt committed receipt is manual review, no automatic GET");
 
+        var isolate=Files.createTempDirectory("mixed-integrity-");
+        var protectedStore=new MixedMediaRecoveryStore(isolate,zone);
+        String orphanId=id("MIXED-ORPHAN");
+        Path orphanReceipt=isolate.resolve(".mixed-receipts/"+orphanId+".receipt");
+        var ready=protectedStore.prepare(orphanId,MixedMediaRecoveryStore.Kind.JPG,before,olderCapture);
+        Files.writeString(orphanReceipt,"unresolved");
+        var calls=new AtomicInteger();
+        try {
+            protectedStore.execute(ready,jpg().length,out->{calls.incrementAndGet();out.write(jpg());},at->{});
+        } catch(IOException expected) {}
+        check(calls.get()==0,"conflicting receipt must prevent source invocation");
+        Files.delete(isolate.resolve(".mixed-journals/"+orphanId+".txn"));
+        try {
+            protectedStore.prepare(orphanId,MixedMediaRecoveryStore.Kind.JPG,before,olderCapture);
+            throw new AssertionError("orphan mixed receipt allowed new reservation");
+        } catch(IOException expected) {}
+        try {
+            protectedStore.recover();
+            throw new AssertionError("orphan receipt hidden in empty archive");
+        } catch(IOException expected) {}
+        check(Files.readString(orphanReceipt).equals("unresolved"),"conflict preserved for review");
+        Files.delete(orphanReceipt);
+        Files.writeString(isolate.resolve(".mixed-parts/"+orphanId+".part"),"partial");
+        try {
+            protectedStore.recover();
+            throw new AssertionError("orphan partial file appeared safe");
+        } catch(IOException expected) {}
+
         System.out.println("V4-12-MIXED-DURABLE PASS ("+checks+" assertions)");
     }
 }
