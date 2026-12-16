@@ -30,6 +30,10 @@ public final class VirtualRedTeamSelfTest {
     c2.onPeerSnapshot(List.of("TEST_020000000003"));
     c2.onGroupEvidence(true,true,true);c2.onSyntheticIpEvent(true);
     ok(c2.catalogEligible()); // synthetic trust gate only, never a real network permit
+    c2.onSyntheticIpEvent(false);
+    ok(!c2.catalogEligible());
+    c2.onSyntheticIpEvent(true);
+    ok(c2.catalogEligible());
     c2.onPeerSnapshot(List.of("OTHER"));
     ok(!c2.catalogEligible()); // updated peer list invalidates all old group/IP claims
     c2.finishObservation();c2.onExitWrite(true,true);
