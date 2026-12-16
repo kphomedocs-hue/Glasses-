@@ -1,6 +1,14 @@
 # AIMB-G1 Gate Roadmap
 
-Progress is evidence-gated, not version-number driven.
+## Current gate decision · 17 December 2026
+
+**G6A OPEN · G6B BLOCKED · C3 NO-GO · C1 HOLD · C2 BLOCKED · C4 BLOCKED**
+
+Keep originals on the glasses and all live transfer paths disabled. Earlier test plans below are historical. No device testing, media GET, new BLE commands, APK installation or outreach is authorized.
+
+The [V5.8 evidence review](../research/V5_8_INVENTORY_BEFORE_GROUP_REMOVAL_2026-12-17.md) places the count drop before the phone requested group removal. Only the subsequent catalog identified the missing JPG. Preservation remains unproven. Exact installed firmware revisions and manufacturer retention semantics are still missing. [Archive compatibility and Android checks](results/2026-12-17_ARCHIVE_COMPATIBILITY_AND_ANDROID.md) improve offline recovery and provide compile and lint evidence only for the new Android builds. They do not close a hardware gate.
+
+See the [current checkpoint](../../LATEST_CHECKPOINT.md) for the next evidence needed.
 
 ## G0 — software/recovery readiness
 
