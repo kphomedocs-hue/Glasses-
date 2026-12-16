@@ -17,6 +17,14 @@ public final class DiagnosticSanitizerSelfTest {
         present(clean, "Bluetooth address: <redacted>", "Bluetooth address redaction");
         present(clean, "de5bf728-d711-4e47-af26-65e3012a5dc7", "protocol UUID retained");
 
+        for(String sensitive:new String[]{"\"SSID\": \"private network\"", "private.MP4",
+                "private@example.invalid", "10.0.0.15", "02_44_00_00_12_99", "/storage/emulated/0/private",
+                "a b/private.JPG", "'TOKEN'='private value'"}) {
+            String masked=DiagnosticSanitizer.sanitize(sensitive);
+            absent(masked,sensitive,"unmasked line");
+            absent(masked,"private","partial value leaked");
+        }
+
         System.out.println("PASS diagnostics sanitizer");
     }
 

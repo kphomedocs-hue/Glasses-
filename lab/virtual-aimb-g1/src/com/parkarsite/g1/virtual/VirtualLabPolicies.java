@@ -290,23 +290,21 @@ public final class VirtualLabPolicies {
       return "GET".equals(method)&&!hasRange&&!redirect&&Catalog.validMediaPath(target);
     }
     /** Sanitise before logging, not after creating a public artifact. */
+    private static final Pattern MAC = Pattern.compile(
+            "(?i)(?<![0-9a-f])(?:[0-9a-f]{2}[:_-]){5}[0-9a-f]{2}(?![0-9a-f])");
+    private static final Pattern SECRET_FIELD = Pattern.compile(
+            "(?i)\\b(password|passphrase|psk|token|secret|ssid|bssid|serial(?:[ _-]+number)?|bluetooth[ _-]+address)[\"']?[ \\t]*[:=][^\\r\\n]*");
+    private static final Pattern PRIVATE_LINE = Pattern.compile(
+            "(?im)^(?=[^\\r\\n]*(?:@|\\.(?:jpe?g|mp4|opus)\\b|/storage/|/data/user/|file:/|(?<!\\d)(?:\\d{1,3}\\.){3}\\d{1,3}(?!\\d)))[^\\r\\n]*");
+
     public static String redact(String raw){
       if(raw==null)return "";
-      String clean=raw.replaceAll("(?i)(?:[0-9a-f]{2}:){5}[0-9a-f]{2}","[REDACTED_MAC]");
-      clean=clean.replaceAll("(?i)\\b[a-z0-9_.+-]+@[a-z0-9.-]+\\.[a-z]{2,}\\b","[REDACTED_EMAIL]");
-      clean=clean.replaceAll("\\b(?:[0-9]{1,3}\\.){3}[0-9]{1,3}\\b","[REDACTED_IP]");
-      clean=clean.replaceAll("(?i)\\b(?:ssid|password|token|passphrase)\\s*[:=]\\s*(?:\\\"[^\\\"]*\\\"|'[^']*'|[^\\s,;]+)","[REDACTED_SECRET]");
-      clean=clean.replaceAll("(?i)(?:/[^\\s:]+)+\\.(?:jpg|mp4|opus)","[REDACTED_PATH]");
-      clean=clean.replaceAll("(?i)\\b(?:[a-z0-9_-]+/)+[a-z0-9_.-]+\\.(?:jpg|mp4|opus)\\b","[REDACTED_PATH]");
-      return clean;
+      String clean=MAC.matcher(raw).replaceAll("[REDACTED_MAC]");
+      clean=SECRET_FIELD.matcher(clean).replaceAll("[REDACTED_SECRET]");
+      return PRIVATE_LINE.matcher(clean).replaceAll("[REDACTED_PRIVATE]");
     }
     public static boolean safeReport(String report){
-      if(report==null)return false;
-      return !Pattern.compile("(?i)(?:[0-9a-f]{2}:){5}[0-9a-f]{2}").matcher(report).find()
-        &&!report.matches("(?s).*(?:/[^\\s:]+)+\\.(?:jpg|mp4|opus).*")
-        &&!Pattern.compile("(?i)\\b[a-z0-9_.+-]+@[a-z0-9.-]+\\.[a-z]{2,}\\b").matcher(report).find()
-        &&!Pattern.compile("\\b(?:[0-9]{1,3}\\.){3}[0-9]{1,3}\\b").matcher(report).find()
-        &&!Pattern.compile("(?i)\\b(?:ssid|password|token|passphrase)\\s*[:=]").matcher(report).find();
+      return report!=null&&report.equals(redact(report));
     }
   }
 }

@@ -20,9 +20,12 @@ EXPECTED = {
     "write": "de5bf72a-d711-4e47-af26-65e3012a5dc7",
 }
 
-MAC = re.compile(r"(?i)\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b")
+MAC = re.compile(r"(?i)(?<![0-9a-f])(?:[0-9a-f]{2}[:_-]){5}[0-9a-f]{2}(?![0-9a-f])")
 SECRET_LINE = re.compile(
-    r"(?i)\b(password|passphrase|psk|token|secret|serial(?:\s+number)?|bluetooth\s+address)\s*[:=]\s*([^\r\n]+)"
+    r"""(?i)\b(password|passphrase|psk|token|secret|ssid|bssid|serial(?:[ _-]+number)?|bluetooth[ _-]+address)["']?[ \t]*[:=][^\r\n]*"""
+)
+PRIVATE_LINE = re.compile(
+    r"(?i)(?:@|\.(?:jpe?g|mp4|opus)\b|/storage/|/data/user/|file:/|(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d))"
 )
 UUID = re.compile(r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
 PROPERTY = re.compile(r"(?i)\b(READ|WRITE_NO_RESPONSE|WRITE|NOTIFY|INDICATE)\b")
@@ -41,14 +44,19 @@ def sanitize(text: str) -> tuple[str, list[str]]:
         return f"{match.group(1)}: <redacted>"
 
     out = SECRET_LINE.sub(repl, out)
-    return out, sorted(set(findings))
+    lines = re.split(r"([\r\n]+)", out)
+    for index, line in enumerate(lines):
+        if PRIVATE_LINE.search(line):
+            findings.append("private-line")
+            lines[index] = "<redacted>"
+    return "".join(lines), sorted(set(findings))
 
 
 def analyze(text: str) -> dict[str, object]:
     lower = text.lower()
     uuids = sorted(set(m.group(0).lower() for m in UUID.finditer(text)))
     props = sorted(set(m.group(1).upper() for m in PROPERTY.finditer(text)))
-    expected = {k: (v in lower) for k, v in EXPECTED.items()}
+    expected = {k: (v in uuids) for k, v in EXPECTED.items()}
 
     return {
         "expected": expected,

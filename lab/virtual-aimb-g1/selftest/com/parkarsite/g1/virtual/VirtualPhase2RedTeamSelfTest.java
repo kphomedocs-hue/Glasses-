@@ -63,6 +63,11 @@ public final class VirtualPhase2RedTeamSelfTest {
           &&!safe.contains("private_capture.jpg"),"redaction");
     check(VirtualLabPolicies.Release.safeReport(safe),"sanitised report safe");
     check(!VirtualLabPolicies.Release.safeReport(raw),"raw secrets blocked");
+    for(String sensitive:List.of("private.OPUS","02-44-00-00-12-99","\"SSID\":\"private value\"","/storage/a b/private.JPG")){
+      check(!VirtualLabPolicies.Release.safeReport(sensitive),"private value accepted");
+      String clean=VirtualLabPolicies.Release.redact(sensitive);
+      check(!clean.contains("private")&&VirtualLabPolicies.Release.safeReport(clean),"incomplete masking");
+    }
     check(!VirtualLabPolicies.Release.cleanProduction(false,false,false,false),"physical release gate remains blocked");
     check(!new VirtualLabPolicies.Platform().canFetch(),"no live reads");
     System.out.println("PHASE2_RED_TEAM PASS: malformed bytes, uncertain cleanup, retained originals, receipt integrity, secrets, no GET");
