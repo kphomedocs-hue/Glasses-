@@ -2,11 +2,11 @@ plugins { id("com.android.application") }
 
 android {
     namespace = "com.parkarsite.g1.preview"
-    compileSdk = 36
+    compileSdk = 37
     defaultConfig {
         applicationId = "com.parkarsite.g1.readonlypreview"
         minSdk = 35
-        targetSdk = 36
+        targetSdk = 37
         versionCode = 1
         versionName = "0.0.1-read-only-not-for-device"
         testInstrumentationRunner = "com.parkarsite.g1.preview.OfflineArchiveInstrumentation"

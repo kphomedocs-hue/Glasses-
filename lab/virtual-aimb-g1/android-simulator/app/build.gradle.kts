@@ -2,11 +2,11 @@ plugins { id("com.android.application") }
 
 android {
     namespace = "com.parkarsite.vglandroid"
-    compileSdk = 36
+    compileSdk = 37
     defaultConfig {
         applicationId = "com.parkarsite.vglandroid.simulator"
         minSdk = 36
-        targetSdk = 36
+        targetSdk = 37
         versionCode = 1
         versionName = "0.1-source-only"
         testInstrumentationRunner = "com.parkarsite.vglandroid.HarnessInstrumentation"
