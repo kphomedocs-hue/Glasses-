@@ -1,6 +1,6 @@
 # Site Capture App
 
-Future production application.
+The offline preview compiles and targets Android API 37 with a minimum of API 35. [17 December 2026 checks](../../docs/testing/results/2026-12-17_ARCHIVE_COMPATIBILITY_AND_ANDROID.md) verified compilation and lint. Runtime evidence below applies to earlier builds. Live transfer stays disabled.
 
 Legacy reference implementation:
 - `archive/site-capture/v0.4/`

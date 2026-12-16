@@ -50,7 +50,7 @@ jobs:
           grep -Fq 'frame[1] = 0x40;' "$JAVA"
           grep -Fq 'RESPONSE_WINDOW_MS = 12_000L' "$JAVA"
           [[ "$(grep -Fc 'writeCharacteristic(' "$JAVA")" -eq 1 ]]
-          ! grep -Eq 'frame\[1\][[:space:]]*=[[:space:]]*0x41' "$JAVA"
+          if grep -Eq 'frame\[1\][[:space:]]*=[[:space:]]*0x41' "$JAVA"; then exit 1; else test "$?" -eq 1 || exit 2; fi
           echo "PASS: G2C one-command scope present"
 
       - name: G2C safety audit

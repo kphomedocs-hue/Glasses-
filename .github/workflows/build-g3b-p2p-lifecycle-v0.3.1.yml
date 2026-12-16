@@ -50,7 +50,7 @@ jobs:
           grep -Fq 'ENTER_OBSERVATION_MS = 8_000L' "$JAVA"
           grep -Fq 'EXIT_OBSERVATION_MS = 8_000L' "$JAVA"
           [[ "$(grep -Fc 'writeCharacteristic(' "$JAVA")" -eq 1 ]]
-          ! grep -Eq '0x02[[:space:]]*,[[:space:]]*0x01[[:space:]]*,[[:space:]]*0x04[[:space:]]*,[[:space:]]*0x02' "$JAVA"
+          if grep -Eq '0x02[[:space:]]*,[[:space:]]*0x01[[:space:]]*,[[:space:]]*0x04[[:space:]]*,[[:space:]]*0x02' "$JAVA"; then exit 1; else test "$?" -eq 1 || exit 2; fi
           echo "PASS: G3B bounded enter/exit lifecycle scope present"
 
       - name: G3B safety audit

@@ -75,14 +75,18 @@ public final class HostSharedWorkflowSelfTest {
             return store.isCommittedAndIntact(id);
         }
         public void importOnce(SharedTransferContracts.MediaDescriptor item,
-                               SharedTransferContracts.OneShotByteSource source) throws Exception {
+                               SharedTransferContracts.OneShotByteSource source,
+                               java.util.function.BooleanSupplier claimBeforeRead) throws Exception {
             if(item.kind()!=SharedTransferContracts.MediaKind.JPG)
                 throw new IOException("Only JPG currently supported");
             var ticket=store.prepare(item.opaqueIdentity(),item.captureEpochMs());
             if(ticket.state()!=RecoveryImportStore.State.PREPARED)
                 throw new IOException("Non-prepared existing ticket; no retry");
             store.execute(ticket,item.expectedBytes(),
-                out->source.streamOnce(item,out),barrier->{});
+                out->{
+                    if(!claimBeforeRead.getAsBoolean())throw new IOException("Expired fixture evidence");
+                    source.streamOnce(item,out);
+                },barrier->{});
         }
     }
     private static Fake fixture(SharedTransferContracts.MediaDescriptor old,
@@ -284,6 +288,51 @@ public final class HostSharedWorkflowSelfTest {
             "fixture permit failure denies without reading");
         check(throwingPermit.sourceCalls==0&&throwingPermit.exit==1,"permit error cleanup");
 
+        Fake swapped=fixture(old,added);
+        var swapFlow=new SharedTransferCoordinator(swapped.observation(),swapped,()->true);
+        swapFlow.observeBaseline(1);
+        swapped.peerEvidence=List.of(new SharedTransferContracts.PeerEvidence("other",true,true,true,true));
+        check(swapFlow.observeSingleNewJpg(2)==SharedTransferCoordinator.Verdict.BLOCKED_EVIDENCE
+            &&swapped.readCatalog==1,"different complete peer cannot supply delta");
+
+        Fake duringRead=fixture(old,added);
+        var timedObs=duringRead.observation();
+        var slowFlow=new SharedTransferCoordinator(timedObs,()->{
+            var snapshot=duringRead.readCatalog();
+            duringRead.deadlines.get(0).run();
+            return snapshot;
+        },()->true);
+        check(slowFlow.observeBaseline(1)==SharedTransferCoordinator.Verdict.BLOCKED_EVIDENCE,
+            "catalog that returns after timeout must be ignored");
+
+        Fake duringPermit=fixture(old,added);
+        var permitObs=duringPermit.observation();
+        var lateFlow=new SharedTransferCoordinator(permitObs,duringPermit,()->{
+            duringPermit.deadlines.get(0).run();return true;
+        });
+        lateFlow.observeBaseline(1);
+        lateFlow.observeSingleNewJpg(2);
+        var lateResult=lateFlow.importSyntheticFixture((item,out)->duringPermit.sourceCalls++,
+            new JournalAdapter(Files.createTempDirectory("v4-expired-")));
+        check(lateResult==SharedTransferCoordinator.Verdict.BLOCKED_EVIDENCE
+            &&duringPermit.sourceCalls==0,"timeout inside permit blocks source");
+        Fake stale=fixture(old,added);
+        var staleObs=stale.observation();
+        var staleFlow=new SharedTransferCoordinator(staleObs,stale,()->true);
+        staleFlow.observeBaseline(1);
+        staleFlow.observeSingleNewJpg(2);
+        var delayed=new SharedTransferCoordinator.DurableOneShotImport(){
+            public boolean committedAndIntact(String id){return false;}
+            public void importOnce(SharedTransferContracts.MediaDescriptor item,
+                    SharedTransferContracts.OneShotByteSource src,
+                    java.util.function.BooleanSupplier claim)throws Exception {
+                stale.deadlines.get(0).run();
+                if(claim.getAsBoolean())src.streamOnce(item,java.io.OutputStream.nullOutputStream());
+            }
+        };
+        check(staleFlow.importSyntheticFixture((item,out)->stale.sourceCalls++,delayed)
+            ==SharedTransferCoordinator.Verdict.REMOTE_STATE_UNCERTAIN && stale.sourceCalls==0,
+            "timeout after entering store cannot start a read");
         System.out.println("V4-08-SHARED-ADVERSARIAL PASS ("+(assertions-after07)+" assertions)");
         System.out.println("V4-07 boundaries: synthetic-only fake bytes, real disk/receipt, zero network");
     }

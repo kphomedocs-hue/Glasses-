@@ -102,13 +102,17 @@ public final class SharedCoordinatorInstrumentationProbe {
             return store.isCommittedAndIntact(id);
         }
         public void importOnce(SharedTransferContracts.MediaDescriptor item,
-                               SharedTransferContracts.OneShotByteSource source)throws Exception{
+                               SharedTransferContracts.OneShotByteSource source,
+                               java.util.function.BooleanSupplier claimBeforeRead)throws Exception{
             if(item.kind()!=SharedTransferContracts.MediaKind.JPG)throw new IOException("JPG only");
             var ticket=store.prepare(item.opaqueIdentity(),item.captureEpochMs());
             if(ticket.state()!=RecoveryImportStore.State.PREPARED)
                 throw new IOException("No retry of pending/committed file");
             store.execute(ticket,item.expectedBytes(),
-                out->source.streamOnce(item,out),
+                out->{
+                    if(!claimBeforeRead.getAsBoolean())throw new IOException("Expired fixture evidence");
+                    source.streamOnce(item,out);
+                },
                 barrier->{if(barrier==fatalAt)Runtime.getRuntime().halt(73);});
         }
     }

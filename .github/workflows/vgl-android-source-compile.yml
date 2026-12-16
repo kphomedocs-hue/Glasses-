@@ -25,13 +25,13 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - name: Install Android platform 36
+      - name: Install Android platform 37
         shell: bash
         run: |
           set -euo pipefail
           SDKMANAGER=/usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+          "$SDKMANAGER" "platforms;android-37.0" "build-tools;36.0.0" "platform-tools"
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "9.6.0"
@@ -57,6 +57,24 @@ jobs:
         run: |
           set -euo pipefail
           gradle --no-daemon :app:compileDebugJavaWithJavac :app:compileDebugAndroidTestJavaWithJavac :app:processDebugMainManifest
+      - name: Run Android lint without packaging or installing
+        run: |
+          set -euo pipefail
+          gradle --no-daemon :app:lintDebug --console=plain
+          test -s app/build/reports/lint-results-debug.xml
+          grep -Fq 'compileSdk = 37' app/build.gradle.kts
+          grep -Fq 'targetSdk = 37' app/build.gradle.kts
+          test -f app/src/main/res/xml/local_data_rules.xml
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from collections import Counter
+          issues = ET.parse("app/build/reports/lint-results-debug.xml").findall("issue")
+          print("Lint findings by severity and rule", Counter((i.get("severity"), i.get("id")) for i in issues))
+          for issue in issues:
+              print(issue.get("id"), issue.get("message", "")[:300])
+          if any(i.get("severity") in {"Fatal", "Error"} for i in issues):
+              raise SystemExit("Lint errors require review")
+          PY
       - name: Confirm no APK built and merged permissions absent
         run: |
           set -euo pipefail
@@ -65,6 +83,8 @@ jobs:
           MERGED=$(find app/build/intermediates -type f -name AndroidManifest.xml | grep -v '/androidTest/' || true)
           test -n "$MERGED"
           for FILE in $MERGED; do
+            grep -Fq 'android:allowBackup="false"' "$FILE"
+            grep -Fq 'android:dataExtractionRules="@xml/local_data_rules"' "$FILE"
             if grep -Eq '<uses-permission|<uses-feature' "$FILE"; then
               echo "ERROR: a merged manifest added unsafe hardware permissions"
               exit 1

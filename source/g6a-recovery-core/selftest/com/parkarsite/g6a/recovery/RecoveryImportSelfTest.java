@@ -37,6 +37,65 @@ public final class RecoveryImportSelfTest {
         testMultiEntryReservesUniqueOrdinals();
         testPartDoesNotGoAwayOnRestart();
         testNoRawIdentityInPersistence();
+        withStore("bad-day",(s,p)->{
+            var ticket=s.prepare(id("date"),TIME);
+            Files.writeString(p.resolve(".transactions/"+ticket.opaqueId()+".txn"),
+                "TXN1\t"+ticket.opaqueId()+"\t2026-02-31/0001.jpg\tPREPARED\t0\t-\n");
+            try{s.prepare(id("other"),TIME);throw new AssertionError("impossible day");}
+            catch(IOException expected){}
+        });
+        withStore("late-part",(store,p)->{
+            var t=store.prepare(id("late"),TIME);
+            Path part=p.resolve(".quarantine/"+t.opaqueId()+".part");
+            throwsFailure(()->store.execute(t,JPEG.length,out->{throw new AssertionError("late read");},at->{
+                if(at==RecoveryImportStore.Barrier.AFTER_FETCH_MARK)Files.writeString(part,"preserve");
+            }),"unexpected partial before source");
+            check(Files.readString(part).equals("preserve"),"never truncate a late partial");
+        });
+        withStore("duplicate-slot",(store,p)->{
+            var first=store.prepare(id("first"),TIME);
+            var second=store.prepare(id("second"),TIME);
+            Path row=p.resolve(".transactions/"+second.opaqueId()+".txn");
+            Files.writeString(row,Files.readString(row).replace(second.relativePath(),first.relativePath()));
+            throwsFailure(()->store.execute(first,JPEG.length,out->{throw new AssertionError("duplicate read");},at->{}),
+                "conflicting daily reservation");
+            throwsFailure(store::recover,"duplicate reservation during recovery");
+        });
+        withStore("collision",(s,p)->{
+            var t=s.prepare(id("collision"),TIME);
+            Path dest=p.resolve(t.relativePath());
+            Files.createDirectories(dest.getParent());
+            Files.writeString(dest,"existing");
+            throwsFailure(()->s.execute(t,JPEG.length,out->{throw new AssertionError("read before collision check");},at->{}),"occupied target");
+            check(Files.readString(dest).equals("existing"),"preserve occupied final");
+        });
+        withStore("orphan",(s,p)->{
+            String key=id("orphan");
+            Path receipt=p.resolve(".receipts/"+key+".receipt");
+            Files.writeString(receipt,"conflict");
+            throwsFailure(()->s.prepare(key,TIME),"orphan receipt blocks duplicate");
+            throwsFailure(s::recover,"orphan receipt must not appear empty");
+            Files.delete(receipt);
+            var t=s.prepare(key,TIME);
+            Path pending=p.resolve(".transactions/"+key+".txn.next");
+            Files.writeString(pending,"pending");
+            throwsFailure(()->s.execute(t,JPEG.length,out->{throw new AssertionError("unresolved write");},at->{}),"pending metadata");
+            check(Files.readString(pending).equals("pending"),"pending write preserved");
+        });
+        withStore("missing-receipt",(s,p)->{
+            String key=id("missing");
+            s.execute(s.prepare(key,TIME),JPEG.length,out->out.write(JPEG),at->{});
+            Path rec=p.resolve(".receipts/"+key+".receipt");
+            Files.delete(rec);
+            check(s.recover().get(0).disposition()==RecoveryImportStore.Disposition.MANUAL_REVIEW
+                &&!Files.exists(rec),"missing committed receipt requires review");
+        });
+        withStore("duplicate-part",(s,p)->{
+            String key=id("dup");
+            s.execute(s.prepare(key,TIME),JPEG.length,out->out.write(JPEG),at->{});
+            Files.write(p.resolve(".quarantine/"+key+".part"),JPEG);
+            check(!s.isCommittedAndIntact(key),"extra partial blocks clean receipt");
+        });
         System.out.println("PASS G6A CONSUMPTIVE RECOVERY SELFTEST assertions="+assertions);
     }
     private static void testSuccessAndRepeatedOpen()throws Exception{

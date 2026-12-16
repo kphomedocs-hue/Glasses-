@@ -22,6 +22,9 @@ public final class DailyNumberingSelfTest {
 
         expectFailure(() -> DailyNumbering.finalName(1, ".exe"), "unsafe extension rejected");
 
+        expectFailure(() -> DailyNumbering.finalName(0, "jpg"), "zero ordinal");
+        expectFailure(() -> DailyNumbering.nextNumber(List.of("2147483647.jpg")), "counter overflow");
+        expectFailure(() -> DailyNumbering.nextNumber(List.of("999999999999.mp4")), "oversized counter");
         System.out.println("PASS media-storage numbering");
     }
 

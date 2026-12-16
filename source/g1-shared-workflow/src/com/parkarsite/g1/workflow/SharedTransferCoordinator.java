@@ -29,7 +29,8 @@ public final class SharedTransferCoordinator {
      */
     public interface DurableOneShotImport {
         void importOnce(SharedTransferContracts.MediaDescriptor item,
-                        SharedTransferContracts.OneShotByteSource source) throws Exception;
+                        SharedTransferContracts.OneShotByteSource source,
+                        java.util.function.BooleanSupplier claimBeforeRead) throws Exception;
         boolean committedAndIntact(String opaqueIdentity) throws Exception;
     }
 
@@ -40,6 +41,7 @@ public final class SharedTransferCoordinator {
     private Verdict verdict=Verdict.BLOCKED_EVIDENCE;
     private Set<String> baseline;
     private Map<String,SharedTransferContracts.MediaDescriptor> baselineDetails;
+    private String baselinePeer;
     private int baselineJpg;
     private SharedTransferContracts.MediaDescriptor selected;
     private boolean attempted;
@@ -64,8 +66,7 @@ public final class SharedTransferCoordinator {
     public synchronized boolean physicalConnectAuthorized(){return false;}
 
     private boolean observationReady() {
-        return observation.stage()==SharedTransferContracts.Stage.OBSERVING
-            && observation.candidateObserved();
+        return baselinePeer!=null && baselinePeer.equals(observation.currentCandidate());
     }
     private static Set<String> checked(SharedTransferContracts.CatalogSnapshot snapshot) {
         if(snapshot==null || snapshot.media()==null || snapshot.media().size()>1024)
@@ -92,10 +93,11 @@ public final class SharedTransferCoordinator {
 
     public synchronized Verdict observeBaseline(int inventoryJpg) {
         if(phase!=Phase.NEW)return deny(Verdict.BLOCKED_REPLAY);
-        observation.refreshPeerCandidates(); // invalidate stale injected peer snapshots
-        if(!observationReady())return deny(Verdict.BLOCKED_EVIDENCE);
+        baselinePeer=observation.currentCandidate();
+        if(baselinePeer==null)return deny(Verdict.BLOCKED_EVIDENCE);
         try {
             var snapshot=catalog.readCatalog();
+            if(!observationReady())return deny(Verdict.BLOCKED_EVIDENCE);
             var identities=checked(snapshot);
             if(inventoryJpg<0 || jpgs(snapshot.media())!=inventoryJpg)
                 return deny(Verdict.BLOCKED_CATALOG);
@@ -114,10 +116,10 @@ public final class SharedTransferCoordinator {
 
     public synchronized Verdict observeSingleNewJpg(int inventoryJpg) {
         if(phase!=Phase.BASELINED)return deny(Verdict.BLOCKED_REPLAY);
-        observation.refreshPeerCandidates(); // invalidate stale injected peer snapshots
         if(!observationReady())return deny(Verdict.BLOCKED_EVIDENCE);
         try {
             var snapshot=catalog.readCatalog();
+            if(!observationReady())return deny(Verdict.BLOCKED_EVIDENCE);
             var identities=checked(snapshot);
             if(inventoryJpg!=baselineJpg+1 || jpgs(snapshot.media())!=inventoryJpg
                     || !identities.containsAll(baseline)
@@ -154,7 +156,6 @@ public final class SharedTransferCoordinator {
         if(attempted || phase!=Phase.SELECTED) return deny(Verdict.BLOCKED_REPLAY);
         if(source==null || store==null) return deny(Verdict.BLOCKED_EVIDENCE);
         attempted=true;
-        observation.refreshPeerCandidates(); // no cached candidate grant at fetch boundary
         if(!observationReady()) return deny(Verdict.BLOCKED_EVIDENCE);
         boolean syntheticTestAuthorized=false;
         try { syntheticTestAuthorized=hostFixture!=null && hostFixture.syntheticHostOnly(); }
@@ -165,8 +166,18 @@ public final class SharedTransferCoordinator {
         try {
             if(store.committedAndIntact(selected.opaqueIdentity()))
                 return deny(Verdict.BLOCKED_REPLAY);
-            store.importOnce(selected,source);
-            if(!store.committedAndIntact(selected.opaqueIdentity()))
+            if(!observationReady())return deny(Verdict.BLOCKED_EVIDENCE);
+            // The fixture adapter must claim once, after durable intent and immediately before bytes.
+            var claimed=new java.util.concurrent.atomic.AtomicBoolean();
+            var open=new java.util.concurrent.atomic.AtomicBoolean(true);
+            try {
+                store.importOnce(selected,source,()-> open.get() && claimed.compareAndSet(false,true)
+                    && observationReady());
+            } finally {
+                open.set(false);
+            }
+            if(!claimed.get())return deny(Verdict.REMOTE_STATE_UNCERTAIN);
+            if(!store.committedAndIntact(selected.opaqueIdentity()) || !observationReady())
                 return deny(Verdict.REMOTE_STATE_UNCERTAIN);
             phase=Phase.FIXTURE_STORED;
             verdict=Verdict.SYNTHETIC_RECEIPT_COMMITTED;

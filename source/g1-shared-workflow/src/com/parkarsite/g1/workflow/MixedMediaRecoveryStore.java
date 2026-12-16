@@ -27,7 +27,8 @@ public final class MixedMediaRecoveryStore {
     public interface Source { void writeOnce(OutputStream out) throws Exception; }
     public interface Fault { void reached(Barrier at) throws Exception; }
     public record Ticket(String opaqueId,Kind kind,String relativePath,State state,
-                         long firstSeenEpochMs,long captureEpochMs,long bytes,String digest) {}
+                         long firstSeenEpochMs,long captureEpochMs,long bytes,String digest,
+                         Integer originalOffsetSeconds) {}
     public record Result(String opaqueId, Recovery outcome) {}
     private static final long CAP=33_554_432L;
     private static final int METADATA_CAP=4096;
@@ -37,6 +38,7 @@ public final class MixedMediaRecoveryStore {
     public MixedMediaRecoveryStore(Path root,ZoneId zone)throws IOException {
         this.root=Objects.requireNonNull(root).toAbsolutePath().normalize();
         this.zone=Objects.requireNonNull(zone);
+        if(Files.isSymbolicLink(this.root))throw new IOException("Unsafe archive root");
         Files.createDirectories(this.root);
         journals=this.root.resolve(".mixed-journals");
         receipts=this.root.resolve(".mixed-receipts");
@@ -46,10 +48,77 @@ public final class MixedMediaRecoveryStore {
         Files.createDirectories(journals);
         Files.createDirectories(receipts);
         Files.createDirectories(parts);
-        lock=this.root.resolve(".mixed-single-writer.lock");
+        lock=this.root.resolve(".single-writer.lock");
     }
+    // Missing journals do not erase evidence of earlier imports. Leave debris for review.
+    private record Index(Map<String,Ticket> tickets,Map<String,Long> maxima) {}
+    private static void reserveSlot(Map<String,String> slots,Map<String,Long> maxima,String relative)throws IOException{
+        String day=relative.substring(0,10);
+        long number=seq(relative);
+        if(slots.putIfAbsent(day+"/"+number,relative)!=null)
+            throw new IOException("Two journals claim one daily number");
+        maxima.merge(day,number,Math::max);
+    }
+    // Validate every journal before promoting any file. Legacy files still reserve
+    // numbers, but an ownerless final prevents a source read or a clean recovery.
+    private Index checkArtifacts(boolean requireOwnership) throws IOException {
+        Map<String,Ticket> tickets=new LinkedHashMap<>();
+        Map<String,String> slots=new HashMap<>();
+        Map<String,Long> maxima=new HashMap<>();
+
+        for (Path dir : List.of(journals, receipts, parts)) {
+            String suffix = dir.equals(journals) ? ".txn" : dir.equals(receipts) ? ".receipt" : ".part";
+            if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS))
+                throw new IOException("Invalid archive metadata directory");
+            try (DirectoryStream<Path> entries = Files.newDirectoryStream(dir)) {
+                for (Path entry : entries) {
+                    String name = entry.getFileName().toString();
+                    if (name.length() != 64 + suffix.length() || !name.endsWith(suffix)
+                        || !name.substring(0,64).matches("[0-9a-f]{64}")
+                        || !Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)
+                        || !Files.isRegularFile(journal(name.substring(0,64)), LinkOption.NOFOLLOW_LINKS))
+                        throw new IOException("Orphan or unfinished archive metadata");
+                    if(dir.equals(journals)){
+                        Ticket ticket=read(entry);
+                        reserveSlot(slots,maxima,ticket.relativePath());
+                        tickets.put(ticket.opaqueId(),ticket);
+                    }
+                }
+            }
+        }
+        indexLegacy(slots,maxima,tickets.keySet());
+        try(DirectoryStream<Path> days=Files.newDirectoryStream(root)){
+            for(Path directory:days){
+                String date=directory.getFileName().toString();
+                if(!date.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}"))continue;
+                if(!Files.isDirectory(directory,LinkOption.NOFOLLOW_LINKS))throw new IOException("Invalid date directory");
+                try(DirectoryStream<Path> files=Files.newDirectoryStream(directory)){
+                    for(Path file:files){
+                        String name=file.getFileName().toString();
+                        if(!name.matches("(?i)[0-9]{4,}\\.(jpg|jpeg|mp4|opus)"))continue;
+                        if(!Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS))throw new IOException("Invalid local media");
+                        long number;
+                        try{number=Long.parseLong(name.substring(0,name.indexOf('.')));}
+                        catch(NumberFormatException invalid){throw new IOException("Invalid archive number",invalid);}
+                        if(requireOwnership&&!(date+"/"+name).equals(slots.get(date+"/"+number)))
+                            throw new IOException("Numbered file without a matching journal");
+                        maxima.merge(date,number,Math::max);
+                    }
+                }
+            }
+        }
+        return new Index(tickets,maxima);
+    }
+    private static void checkTarget(Path dest) throws IOException {
+        Path directory = dest.getParent();
+        if ((!Files.notExists(directory, LinkOption.NOFOLLOW_LINKS)
+             && !Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) || Files.isSymbolicLink(dest))
+            throw new IOException("Invalid archive destination");
+    }
+
     private interface Locked<T>{T run()throws Exception;}
     private <T> T exclusive(Locked<T> block)throws Exception{
+        if(Files.isSymbolicLink(root)||Files.isSymbolicLink(lock))throw new IOException("Unsafe archive lock");
         try(FileChannel channel=FileChannel.open(lock,StandardOpenOption.CREATE,StandardOpenOption.WRITE);
             FileLock ignored=channel.lock()){
             return block.run();
@@ -77,6 +146,18 @@ public final class MixedMediaRecoveryStore {
     }
     private static String day(long epoch,ZoneId zone){
         return Instant.ofEpochMilli(epoch).atZone(zone).toLocalDate().toString();
+    }
+    // MM3 records the actual offset at reservation, independent of future device settings.
+    // MM2 did not store it. Only accept a calendar day possible for that instant.
+    private static boolean validDay(String path,long firstSeen,Integer offset) {
+        try {
+            LocalDate stored=LocalDate.parse(path.substring(0,10));
+            Instant instant=Instant.ofEpochMilli(firstSeen);
+            if(offset!=null)
+                return stored.equals(instant.atOffset(ZoneOffset.ofTotalSeconds(offset)).toLocalDate());
+            return !stored.isBefore(instant.atOffset(ZoneOffset.MIN).toLocalDate())
+                && !stored.isAfter(instant.atOffset(ZoneOffset.MAX).toLocalDate());
+        } catch(DateTimeException invalid) { return false; }
     }
     private static String utf8(Path p)throws IOException {
         if(!Files.isRegularFile(p)||Files.size(p)>METADATA_CAP)
@@ -109,18 +190,20 @@ public final class MixedMediaRecoveryStore {
         fsyncDirectory(path.getParent());
     }
     private static String serialize(Ticket t){
-        return "MM2\t"+t.opaqueId()+"\t"+t.kind()+"\t"+t.relativePath()+"\t"+
+        return (t.originalOffsetSeconds()==null?"MM2":"MM3")+"\t"+t.opaqueId()+"\t"+t.kind()+"\t"+t.relativePath()+"\t"+
             t.state()+"\t"+t.firstSeenEpochMs()+"\t"+t.captureEpochMs()+"\t"+
-            t.bytes()+"\t"+t.digest()+"\n";
+            t.bytes()+"\t"+t.digest()+(t.originalOffsetSeconds()==null?"":"\t"+t.originalOffsetSeconds())+"\n";
     }
     private static String receiptText(Ticket t){
-        return "MMRECEIPT2\t"+t.opaqueId()+"\t"+t.kind()+"\t"+t.relativePath()+
+        return (t.originalOffsetSeconds()==null?"MMRECEIPT2":"MMRECEIPT3")+"\t"+t.opaqueId()+"\t"+t.kind()+"\t"+t.relativePath()+
             "\t"+t.firstSeenEpochMs()+"\t"+t.captureEpochMs()+"\t"+
-            t.bytes()+"\t"+t.digest()+"\n";
+            t.bytes()+"\t"+t.digest()+(t.originalOffsetSeconds()==null?"":"\t"+t.originalOffsetSeconds())+"\n";
     }
     private Ticket read(Path path)throws IOException {
         String[] v=utf8(path).stripTrailing().split("\t",-1);
-        if(v.length!=9 || !"MM2".equals(v[0]))throw new IOException("Invalid mixed journal");
+        boolean legacyFormat=v.length==9 && "MM2".equals(v[0]);
+        if(!legacyFormat && (v.length!=10 || !"MM3".equals(v[0])))
+            throw new IOException("Invalid mixed journal");
         requireId(v[1]);
         if(!path.getFileName().toString().equals(v[1]+".txn"))
             throw new IOException("Journal identity mismatch");
@@ -129,15 +212,16 @@ public final class MixedMediaRecoveryStore {
             State state=State.valueOf(v[4]);
             long firstSeen=Long.parseLong(v[5]),captured=Long.parseLong(v[6]),
                 bytes=Long.parseLong(v[7]);
+            Integer offset=legacyFormat?null:Integer.valueOf(v[9]);
             if(firstSeen<0||captured<0||!validRelative(v[3],kind)
-                ||!v[3].startsWith(day(firstSeen,zone)+"/")
+                ||!validDay(v[3],firstSeen,offset) || seq(v[3])<1 || seq(v[3])>Integer.MAX_VALUE
                 ||bytes<0||bytes>CAP || !(v[8].equals("-")||v[8].matches("[0-9a-f]{64}")))
                 throw new IOException("Invalid mixed journal values");
             if((state==State.PREPARED||state==State.FETCH_MAY_HAVE_STARTED)
                 &&(bytes!=0||!v[8].equals("-")))throw new IOException("Invalid pending state");
             if((state==State.VERIFIED||state==State.COMMITTED)
                 &&(bytes<=0||v[8].length()!=64))throw new IOException("Invalid complete state");
-            return new Ticket(v[1],kind,v[3],state,firstSeen,captured,bytes,v[8]);
+            return new Ticket(v[1],kind,v[3],state,firstSeen,captured,bytes,v[8],offset);
         }catch(IllegalArgumentException failure){
             throw new IOException("Invalid mixed journal fields",failure);
         }
@@ -153,31 +237,48 @@ public final class MixedMediaRecoveryStore {
         atomicWrite(file,expected);
     }
     private boolean hasLegacyId(String id)throws IOException{
-        if(Files.exists(legacy)&&!Files.isDirectory(legacy))
-            throw new IOException("Unexpected legacy journal directory");
-        if(Files.exists(legacyReceipts)&&!Files.isDirectory(legacyReceipts))
-            throw new IOException("Unexpected legacy receipt directory");
-        // A legacy receipt with a missing journal is still a NO-GET collision.
-        return Files.exists(journalPath(legacy,id))
-            || Files.exists(legacyReceipts.resolve(id+".receipt"));
+        Path quarantine=root.resolve(".quarantine");
+        for(Path dir:List.of(legacy,legacyReceipts,quarantine)){
+            if(!Files.notExists(dir,LinkOption.NOFOLLOW_LINKS)&&!Files.isDirectory(dir,LinkOption.NOFOLLOW_LINKS))
+                throw new IOException("Unexpected legacy metadata directory");
+        }
+        // A broken link, unfinished write or unreadable path cannot clear a prior claim.
+        for(Path evidence:List.of(journalPath(legacy,id),legacyReceipts.resolve(id+".receipt"),
+                legacy.resolve(id+".txn.next"),legacyReceipts.resolve(id+".receipt.next"),
+                quarantine.resolve(id+".part"))){
+            if(!Files.notExists(evidence,LinkOption.NOFOLLOW_LINKS))return true;
+        }
+        return false;
     }
-    private long legacyMaxOrdinal(String date)throws IOException {
-        if(!Files.exists(legacy))return 0;
-        if(!Files.isDirectory(legacy))throw new IOException("Unexpected legacy journals");
-        long max=0;
-        try(DirectoryStream<Path> entries=Files.newDirectoryStream(legacy,"*.txn")){
+    private void indexLegacy(Map<String,String> slots,Map<String,Long> maxima,Set<String> mixedIds)throws IOException {
+        if(Files.notExists(legacy,LinkOption.NOFOLLOW_LINKS))return;
+        if(!Files.isDirectory(legacy,LinkOption.NOFOLLOW_LINKS))throw new IOException("Unexpected legacy journals");
+        try(DirectoryStream<Path> entries=Files.newDirectoryStream(legacy)){
             for(Path entry:entries){
+                if(!Files.isRegularFile(entry,LinkOption.NOFOLLOW_LINKS))
+                    throw new IOException("Invalid legacy metadata");
                 String[] v=utf8(entry).stripTrailing().split("\\t",-1);
                 if(v.length!=6 || !v[0].equals("TXN1")
                     || !v[1].matches("[0-9a-f]{64}")
                     || !entry.getFileName().toString().equals(v[1]+".txn")
                     || !v[2].matches("[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9]{4,}\\.jpg"))
                     throw new IOException("Unrecognized legacy ledger; migration blocked");
-                if(v[2].startsWith(date+"/"))
-                    max=Math.max(max,seq(v[2]));
+                try{
+                    LocalDate.parse(v[2].substring(0,10));
+                    long number=seq(v[2]),bytes=Long.parseLong(v[4]);
+                    State state=State.valueOf(v[3]);
+                    boolean pending=state==State.PREPARED||state==State.FETCH_MAY_HAVE_STARTED;
+                    if(number<1||number>Integer.MAX_VALUE
+                            ||(pending ? bytes!=0||!v[5].equals("-")
+                                        : bytes<1||bytes>CAP||!v[5].matches("[0-9a-f]{64}")))
+                        throw new IOException("Inconsistent legacy state");
+                }catch(IllegalArgumentException|DateTimeException invalid){
+                    throw new IOException("Invalid legacy values",invalid);
+                }
+                if(mixedIds.contains(v[1]))throw new IOException("Identity exists in both stores");
+                reserveSlot(slots,maxima,v[2]);
             }
         }
-        return max;
     }
     /** Conservative migration: legacy identities are never reimported or overwritten. */
     public boolean legacyIdentityPresent(String opaqueId)throws Exception{
@@ -195,40 +296,24 @@ public final class MixedMediaRecoveryStore {
         if(firstSeenEpochMs<0 || captureEpochMs<0)
             throw new IllegalArgumentException("Negative timestamp");
         return exclusive(()->{
+            Index index=checkArtifacts(false);
             if(hasLegacyId(opaqueId))
                 throw new IOException("Legacy identity exists; manual migration review, no re-fetch");
-            if(Files.exists(journal(opaqueId))){
-                Ticket previous=read(journal(opaqueId));
+            Ticket previous=index.tickets().get(opaqueId);
+            if(previous!=null){
                 if(previous.kind()!=kind || previous.firstSeenEpochMs()!=firstSeenEpochMs
                     || previous.captureEpochMs()!=captureEpochMs)
                     throw new IOException("Opaque identity metadata conflict");
                 return previous;
             }
             String date=day(firstSeenEpochMs,zone);
-            long max=legacyMaxOrdinal(date);
-            try(DirectoryStream<Path> entries=Files.newDirectoryStream(journals,"*.txn")){
-                for(Path file:entries){
-                    var previous=read(file);
-                    if(previous.relativePath().startsWith(date+"/"))
-                        max=Math.max(max,seq(previous.relativePath()));
-                }
-            }
-            Path dir=root.resolve(date);
-            if(Files.exists(dir)){
-                if(!Files.isDirectory(dir))throw new IOException("Invalid date directory");
-                try(DirectoryStream<Path> entries=Files.newDirectoryStream(dir)){
-                    for(Path file:entries){
-                        String name=file.getFileName().toString();
-                        if(name.matches("[0-9]{4,}\\.(jpg|mp4|opus)"))
-                            max=Math.max(max,Long.parseLong(name.substring(0,name.indexOf('.'))));
-                    }
-                }
-            }
+            if(date.length()!=10)throw new IOException("Unsupported archive year");
+            long max=index.maxima().getOrDefault(date,0L);
             if(max>=Integer.MAX_VALUE)throw new IOException("Daily numbering exhausted");
             String rel=date+"/"+String.format(Locale.ROOT,"%04d",max+1)+"."+extension(kind);
             if(Files.exists(root.resolve(rel)))throw new IOException("Archive collision");
             var ticket=new Ticket(opaqueId,kind,rel,State.PREPARED,firstSeenEpochMs,
-                captureEpochMs,0,"-");
+                captureEpochMs,0,"-",zone.getRules().getOffset(Instant.ofEpochMilli(firstSeenEpochMs)).getTotalSeconds());
             save(ticket);
             return ticket;
         });
@@ -292,7 +377,7 @@ public final class MixedMediaRecoveryStore {
         }
     }
     private static boolean matches(Path file,Ticket ticket)throws IOException{
-        return Files.isRegularFile(file)&&Files.size(file)==ticket.bytes()
+        return Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS)&&Files.size(file)==ticket.bytes()
             &&checksum(file).equals(ticket.digest()) &&shape(file,ticket.kind());
     }
     /** Journal FETCH marker is fsynced BEFORE Source; after any ambiguity there is no retry. */
@@ -301,25 +386,27 @@ public final class MixedMediaRecoveryStore {
         Objects.requireNonNull(reservation);Objects.requireNonNull(source);Objects.requireNonNull(fault);
         requireId(reservation.opaqueId());
         return exclusive(()->{
+            Index index=checkArtifacts(true);
             if(hasLegacyId(reservation.opaqueId()))
                 throw new IOException("Legacy identity cannot be reread");
             if(expectedBytes<=0||expectedBytes>CAP)throw new IOException("Invalid expected bytes");
-            Ticket current=read(journal(reservation.opaqueId()));
-            if(!current.equals(reservation)||current.state()!=State.PREPARED)
+            Ticket current=index.tickets().get(reservation.opaqueId());
+            if(!reservation.equals(current)||current.state()!=State.PREPARED)
                 throw new IOException("One-shot reservation changed, no repeat");
             Path quarantine=part(current.opaqueId());
-            if(Files.exists(quarantine)||Files.exists(finalFile(current)))
+            checkTarget(finalFile(current));
+            if(Files.exists(receiptPath(current.opaqueId()))||Files.exists(quarantine)||Files.exists(finalFile(current)))
                 throw new IOException("Unresolved prefetch or archive collision");
             var fetching=new Ticket(current.opaqueId(),current.kind(),current.relativePath(),
                 State.FETCH_MAY_HAVE_STARTED,current.firstSeenEpochMs(),
-                current.captureEpochMs(),0,"-");
+                current.captureEpochMs(),0,"-",current.originalOffsetSeconds());
             save(fetching);
             fault.reached(Barrier.AFTER_FETCH_MARK);
-            try(FileOutputStream output=new FileOutputStream(quarantine.toFile());
-                OutputStream capped=new Capped(output)){
+            try(FileChannel output=FileChannel.open(quarantine,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE);
+                OutputStream capped=new Capped(java.nio.channels.Channels.newOutputStream(output))){
                 source.writeOnce(capped);
                 capped.flush();
-                output.getFD().sync();
+                output.force(true);
             }
             fsyncDirectory(parts);
             fault.reached(Barrier.AFTER_PART_SYNC);
@@ -328,13 +415,15 @@ public final class MixedMediaRecoveryStore {
             String digest=checksum(quarantine);
             var verified=new Ticket(current.opaqueId(),current.kind(),current.relativePath(),
                 State.VERIFIED,current.firstSeenEpochMs(),current.captureEpochMs(),
-                expectedBytes,digest);
+                expectedBytes,digest,current.originalOffsetSeconds());
             save(verified);
             fault.reached(Barrier.AFTER_VERIFIED_JOURNAL);
             Path dest=finalFile(verified);
             Files.createDirectories(dest.getParent());
             fsyncDirectory(root);
-            if(Files.exists(dest))throw new IOException("Refuse overwrite");
+            checkTarget(dest);
+            if(!Files.notExists(dest,LinkOption.NOFOLLOW_LINKS)||!matches(quarantine,verified))
+                throw new IOException("Destination occupied or staged file changed");
             Files.move(quarantine,dest,StandardCopyOption.ATOMIC_MOVE);
             fsyncDirectory(dest.getParent());fsyncDirectory(parts);
             fault.reached(Barrier.AFTER_FINAL_MOVE);
@@ -342,7 +431,7 @@ public final class MixedMediaRecoveryStore {
             fault.reached(Barrier.AFTER_RECEIPT);
             var completed=new Ticket(verified.opaqueId(),verified.kind(),verified.relativePath(),
                 State.COMMITTED,verified.firstSeenEpochMs(),verified.captureEpochMs(),
-                verified.bytes(),verified.digest());
+                verified.bytes(),verified.digest(),verified.originalOffsetSeconds());
             save(completed);
             return completed;
         });
@@ -350,47 +439,48 @@ public final class MixedMediaRecoveryStore {
     /** Reopens and locally promotes bytes only. Does NOT invoke Source. */
     public List<Result> recover()throws Exception{
         return exclusive(()->{
+            Index index=checkArtifacts(true);
             List<Result> results=new ArrayList<>();
-            try(DirectoryStream<Path> entries=Files.newDirectoryStream(journals,"*.txn")){
-                for(Path path:entries){
-                    Ticket t=read(path);
-                    Path quarantined=part(t.opaqueId()),dest=finalFile(t);
-                    Recovery outcome;
-                    if(t.state()==State.PREPARED){
-                        outcome=Files.exists(quarantined)||Files.exists(dest)
-                            ||Files.exists(receiptPath(t.opaqueId()))
-                            ?Recovery.MANUAL_REVIEW:Recovery.NOT_FETCHED;
-                    }else if(t.state()==State.FETCH_MAY_HAVE_STARTED){
-                        outcome=Recovery.REMOTE_UNCERTAIN;
-                    }else if(t.state()==State.VERIFIED){
-                        boolean hasPart=Files.exists(quarantined),hasDest=Files.exists(dest);
-                        if(hasPart==hasDest)outcome=Recovery.MANUAL_REVIEW;
+            for(Ticket t:index.tickets().values()){
+                Path quarantined=part(t.opaqueId()),dest=finalFile(t);
+                checkTarget(dest);
+                Recovery outcome;
+                if(t.state()==State.PREPARED){
+                    outcome=Files.exists(quarantined)||Files.exists(dest)
+                        ||Files.exists(receiptPath(t.opaqueId()))
+                        ?Recovery.MANUAL_REVIEW:Recovery.NOT_FETCHED;
+                }else if(t.state()==State.FETCH_MAY_HAVE_STARTED){
+                    outcome=Recovery.REMOTE_UNCERTAIN;
+                }else if(t.state()==State.VERIFIED){
+                    boolean hasPart=Files.exists(quarantined),hasDest=Files.exists(dest);
+                    if(hasPart==hasDest || (Files.exists(receiptPath(t.opaqueId()))
+                        && (hasPart || !utf8(receiptPath(t.opaqueId())).equals(receiptText(t)))))
+                        outcome=Recovery.MANUAL_REVIEW;
+                    else {
+                        Path candidate=hasPart?quarantined:dest;
+                        if(!matches(candidate,t))outcome=Recovery.MANUAL_REVIEW;
                         else {
-                            Path candidate=hasPart?quarantined:dest;
-                            if(!matches(candidate,t))outcome=Recovery.MANUAL_REVIEW;
-                            else {
-                                if(hasPart){
-                                    Files.createDirectories(dest.getParent());
-                                    fsyncDirectory(root);
-                                    Files.move(quarantined,dest,StandardCopyOption.ATOMIC_MOVE);
-                                    fsyncDirectory(dest.getParent());fsyncDirectory(parts);
-                                }
-                                writeReceipt(t);
-                                save(new Ticket(t.opaqueId(),t.kind(),t.relativePath(),
-                                    State.COMMITTED,t.firstSeenEpochMs(),t.captureEpochMs(),
-                                    t.bytes(),t.digest()));
-                                outcome=Recovery.LOCAL_RECOVERED;
+                            if(hasPart){
+                                Files.createDirectories(dest.getParent());
+                                fsyncDirectory(root);
+                                Files.move(quarantined,dest,StandardCopyOption.ATOMIC_MOVE);
+                                fsyncDirectory(dest.getParent());fsyncDirectory(parts);
                             }
+                            writeReceipt(t);
+                            save(new Ticket(t.opaqueId(),t.kind(),t.relativePath(),
+                                State.COMMITTED,t.firstSeenEpochMs(),t.captureEpochMs(),
+                                t.bytes(),t.digest(),t.originalOffsetSeconds()));
+                            outcome=Recovery.LOCAL_RECOVERED;
                         }
-                    }else {
-                        if(Files.exists(quarantined) || !matches(dest,t)
-                            || !Files.exists(receiptPath(t.opaqueId()))
-                            || !utf8(receiptPath(t.opaqueId())).equals(receiptText(t)))
-                            outcome=Recovery.MANUAL_REVIEW;
-                        else outcome=Recovery.COMPLETE;
                     }
-                    results.add(new Result(t.opaqueId(),outcome));
+                }else {
+                    if(Files.exists(quarantined) || !matches(dest,t)
+                        || !Files.exists(receiptPath(t.opaqueId()))
+                        || !utf8(receiptPath(t.opaqueId())).equals(receiptText(t)))
+                        outcome=Recovery.MANUAL_REVIEW;
+                    else outcome=Recovery.COMPLETE;
                 }
+                results.add(new Result(t.opaqueId(),outcome));
             }
             return List.copyOf(results);
         });
@@ -399,7 +489,9 @@ public final class MixedMediaRecoveryStore {
         requireId(opaqueId);
         return exclusive(()->{
             if(!Files.exists(journal(opaqueId)))return false;
-            Ticket t=read(journal(opaqueId));
+            Ticket t=checkArtifacts(false).tickets().get(opaqueId);
+            if(t==null)return false;
+            checkTarget(finalFile(t));
             return t.state()==State.COMMITTED&&!Files.exists(part(opaqueId))
                 &&Files.exists(receiptPath(opaqueId))
                 &&utf8(receiptPath(opaqueId)).equals(receiptText(t))

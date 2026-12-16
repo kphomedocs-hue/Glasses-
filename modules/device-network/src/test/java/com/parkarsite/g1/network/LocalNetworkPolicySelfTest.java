@@ -4,6 +4,8 @@ import java.net.URI;
 
 public final class LocalNetworkPolicySelfTest {
     public static void main(String[] args) throws Exception {
+        truth(!LocalNetworkPolicy.isPrivateIpv4(null), "null address");
+        truth(!LocalNetworkPolicy.isPrivateIpv4("192.168.0.1."), "trailing dot");
         allow("http://192.168.0.1/files/media.config");
         allow("http://10.0.0.1:8080/files/");
         allow("http://172.16.2.4/files/");

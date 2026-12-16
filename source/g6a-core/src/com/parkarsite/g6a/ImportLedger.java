@@ -11,14 +11,16 @@ public final class ImportLedger {
 
     public ImportLedger(File root) throws IOException {
         if(!root.exists()&&!root.mkdirs()) throw new IOException("Cannot create root");
+        if(Files.isSymbolicLink(root.toPath())||!root.isDirectory())throw new IOException("Invalid root");
         file=new File(root,".g6a_imported.tsv");
-        load();
+        try{load();}catch(IllegalArgumentException invalid){throw new IOException("Invalid ledger row",invalid);}
         recoverCommittedSidecars(root);
     }
 
     private void load() throws IOException {
         committed.clear();
-        if(!file.isFile()) return;
+        if(Files.isSymbolicLink(file.toPath()))throw new IOException("Unsafe ledger");
+        if(Files.notExists(file.toPath()))return;
         for(String line:Files.readAllLines(file.toPath(),StandardCharsets.UTF_8)){
             if(line.isBlank()) continue;
             String[] p=line.split("\\t",-1);
@@ -29,27 +31,36 @@ public final class ImportLedger {
             long first=Long.parseLong(p[4]);
             long complete=Long.parseLong(p[5]);
             if(!ImportRecord.COMMITTED.equals(p[6])) throw new IOException("Unexpected ledger status");
-            committed.put(p[0],new ImportRecord(p[0],kind,p[2],bytes,first,complete,p[6]));
+            ImportRecord record=new ImportRecord(p[0],kind,p[2],bytes,first,complete,p[6]);
+            validate(record);
+            if(committed.putIfAbsent(p[0],record)!=null)throw new IOException("Duplicate ledger identity");
         }
     }
 
     private void recoverCommittedSidecars(File root) throws IOException {
         File[] dayDirs=root.listFiles(File::isDirectory);
-        if(dayDirs==null)return;
+        if(dayDirs==null)throw new IOException("Cannot inspect root");
         for(File day:dayDirs){
+            if(Files.isSymbolicLink(day.toPath()))throw new IOException("Unsafe archive directory");
             File[] sidecars=day.listFiles((d,n)->n.startsWith(".")&&n.endsWith(".source"));
-            if(sidecars==null)continue;
+            if(sidecars==null)throw new IOException("Cannot inspect directory");
             for(File sidecar:sidecars){
                 String n=sidecar.getName();
+                if(n.length()<=8||Files.isSymbolicLink(sidecar.toPath())||sidecar.length()>66)
+                    throw new IOException("Invalid recovery sidecar");
                 String finalName=n.substring(1,n.length()-".source".length());
                 File finalFile=new File(day,finalName);
                 if(!finalFile.isFile()||finalFile.length()<=0){
-                    sidecar.delete();
-                    continue;
+                    throw new IOException("Unresolved recovery sidecar");
                 }
                 String opaqueId=new String(Files.readAllBytes(sidecar.toPath()),StandardCharsets.UTF_8).trim();
                 if(!OpaqueIdentity.isOpaqueId(opaqueId)) throw new IOException("Invalid recovery sidecar identity");
-                if(committed.containsKey(opaqueId)) continue;
+                ImportRecord known=committed.get(opaqueId);
+                if(known!=null){
+                    if(!known.localRelativePath().equals(day.getName()+"/"+finalName))
+                        throw new IOException("Conflicting recovery sidecar");
+                    continue;
+                }
                 MediaKind kind=kindFromName(finalName);
                 String rel=day.getName()+"/"+finalName;
                 ImportRecord r=new ImportRecord(opaqueId,kind,rel,finalFile.length(),finalFile.lastModified(),finalFile.lastModified(),ImportRecord.COMMITTED);
@@ -70,8 +81,26 @@ public final class ImportLedger {
         return committed.containsKey(opaqueId);
     }
 
-    public synchronized ImportRecord get(String opaqueId){
-        return committed.get(opaqueId);
+    private void validate(ImportRecord record)throws IOException{
+        String relative=record.localRelativePath();
+        if(relative==null||!relative.matches("\\d{4}-\\d{2}-\\d{2}/\\d{4,}\\.(jpg|mp4|opus)")
+                ||kindFromName(relative)!=record.kind())throw new IOException("Invalid ledger path");
+        try{java.time.LocalDate.parse(relative.substring(0,10));}
+        catch(java.time.DateTimeException invalid){throw new IOException("Invalid ledger day",invalid);}
+        File target=new File(file.getParentFile(),relative);
+        if(Files.isSymbolicLink(target.getParentFile().toPath())||Files.isSymbolicLink(target.toPath())
+                ||!target.isFile()||record.byteCount()<=0||target.length()!=record.byteCount())
+            throw new IOException("Missing or inconsistent archive file");
+        for(ImportRecord other:committed.values()){
+            if(relative.equals(other.localRelativePath())&&!other.opaqueId().equals(record.opaqueId()))
+                throw new IOException("Destination already claimed");
+        }
+    }
+
+    public synchronized ImportRecord get(String opaqueId)throws IOException{
+        ImportRecord record=committed.get(opaqueId);
+        if(record!=null)validate(record);
+        return record;
     }
 
     public synchronized int size(){ return committed.size(); }
@@ -81,7 +110,13 @@ public final class ImportLedger {
         if(!ImportRecord.COMMITTED.equals(r.status())) throw new IOException("Only COMMITTED records may be persisted");
         if(r.localRelativePath()==null||r.localRelativePath().isBlank()||r.localRelativePath().contains("..")) throw new IOException("Unsafe relative path");
         if(r.byteCount()<=0) throw new IOException("Invalid byte count");
-        if(committed.containsKey(r.opaqueId())) return;
+        validate(r);
+        if(Files.isSymbolicLink(file.toPath()))throw new IOException("Unsafe ledger");
+        ImportRecord existing=committed.get(r.opaqueId());
+        if(existing!=null){
+            if(!existing.equals(r))throw new IOException("Conflicting ledger identity");
+            return;
+        }
         String row=String.join("\t",
                 r.opaqueId(),r.kind().name(),r.localRelativePath(),Long.toString(r.byteCount()),
                 Long.toString(r.firstSeenEpochMs()),Long.toString(r.completedEpochMs()),r.status());

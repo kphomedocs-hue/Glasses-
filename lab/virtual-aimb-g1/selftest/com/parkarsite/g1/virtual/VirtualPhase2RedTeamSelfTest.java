@@ -41,6 +41,19 @@ public final class VirtualPhase2RedTeamSelfTest {
     check(!names.knownReceipt(opaque),"reservation must never count as a receipt");
     check(!names.receiptVerified(opaque,false)&&!names.knownReceipt(opaque),"bad receipt blocked");
     check(names.receiptVerified(opaque,true)&&names.knownReceipt(opaque),"verified synthetic receipt");
+    check(names.verifyIdentity(opaque,null,null)==VirtualLabPolicies.Decision.BLOCK,"missing fingerprint");
+    var revoked=new VirtualLabPolicies.Group(new VirtualClock());
+    revoked.preflight(false,true);revoked.peers(1);revoked.peers(0);revoked.formed(true,true);
+    check(!revoked.mayCatalog(),"candidate lost");
+    check(changed.inspect(cat("media/old.jpg\nmedia/new.jpg"),2)==VirtualLabPolicies.Decision.ALLOW,"pin");
+    changed.inspect(cat("media/old.jpg"),1);
+    check(changed.selected()==null,"no stale selection");
+    check(changed.inspect(cat("media/old.jpg\nmedia/other.jpg"),2)==VirtualLabPolicies.Decision.AMBIGUOUS,"no switching");
+    for(String path:List.of(" media/a.jpg","media/./a.jpg","media//a.jpg","media/.a.jpg","media\\a.jpg")){
+      try{cat(path);throw new AssertionError("ambiguous path");}catch(IllegalArgumentException expected){}
+      check(!VirtualLabPolicies.Release.allowHttp("GET",false,false,path),"strict release policy");
+      check(new VirtualLabPolicies.OneShot().start(true,true,"GET",path,false)==VirtualLabPolicies.Decision.BLOCK,"strict fixture policy");
+    }
     String fabricatedMac=String.join(":","02","44","00","00","12","99");
     String raw="bluetooth "+fabricatedMac+" email admin@example.invalid ip 10.0.0.12 password="+
        "fixture-secrets"+" file media/private_capture.jpg";
@@ -50,6 +63,11 @@ public final class VirtualPhase2RedTeamSelfTest {
           &&!safe.contains("private_capture.jpg"),"redaction");
     check(VirtualLabPolicies.Release.safeReport(safe),"sanitised report safe");
     check(!VirtualLabPolicies.Release.safeReport(raw),"raw secrets blocked");
+    for(String sensitive:List.of("private.OPUS","02-44-00-00-12-99","\"SSID\":\"private value\"","/storage/a b/private.JPG")){
+      check(!VirtualLabPolicies.Release.safeReport(sensitive),"private value accepted");
+      String clean=VirtualLabPolicies.Release.redact(sensitive);
+      check(!clean.contains("private")&&VirtualLabPolicies.Release.safeReport(clean),"incomplete masking");
+    }
     check(!VirtualLabPolicies.Release.cleanProduction(false,false,false,false),"physical release gate remains blocked");
     check(!new VirtualLabPolicies.Platform().canFetch(),"no live reads");
     System.out.println("PHASE2_RED_TEAM PASS: malformed bytes, uncertain cleanup, retained originals, receipt integrity, secrets, no GET");

@@ -1,43 +1,23 @@
 # AIMB-G1 / K Site Capture — NEXT CHAT HANDOVER
 
-Prepared: 2026-10-02
-Repository: `kphomedocs-hue/Glasses-`
-Durable authority: latest GitHub `main`
-Project state: **RESEARCH MISSING PRE-TRANSFER / WORK-STATE PREPARATION BEFORE ANY NEW BUILD**
+## 1. Current handover · 17 December 2026
+
+Use the latest GitHub `main` in `kphomedocs-hue/Glasses-`. Read the [checkpoint](LATEST_CHECKPOINT.md) and [gate roadmap](docs/testing/GATE_ROADMAP.md) first.
+
+**G6A OPEN · G6B BLOCKED · C3 NO-GO · C1 HOLD · C2 BLOCKED · C4 BLOCKED**
+
+The goal is a local Android archive with one daily sequence for photos, video and audio. The glasses must keep their originals. Keep remote sync disabled. No physical tests, media GET, new BLE commands, APK installation or external inquiries are authorized. Earlier test instructions below are superseded.
+
+## 2. What changed and where to resume
+
+- [Offline code review](docs/testing/results/2026-12-16_OFFLINE_CODE_REVIEW.md) and [archive and Android checks](docs/testing/results/2026-12-17_ARCHIVE_COMPATIBILITY_AND_ANDROID.md) cover the nine original repair groups and three further failures. The current reader reopens MM2. New records use MM3. Preserve all journals, receipts and partial files together. Do not downgrade a mixed archive.
+- The preview and simulator passed API 37 compilation and lint. Neither was installed. Runtime results below apply only to the older builds.
+- [V5.8 timing and transfer review](docs/research/V5_8_INVENTORY_BEFORE_GROUP_REMOVAL_2026-12-17.md) narrows the order of events. The client had the lower count before requesting group removal. A later reconnect showed the selected entry missing. GET and EXIT remain unresolved, as does the state of the underlying bytes. No reviewed manufacturer material establishes a preserving method for this unit.
+- Resume with existing evidence of the installed main and Wi-Fi firmware revisions and a matching specification, or an existing device-side event trace. Check original visibility, byte retention and behavior on interruption separately. The hardware label alone cannot supply those answers. No static finding can close a physical gate.
 
 ---
 
-## 1. Operating rule for the next chat
-
-Start by reading this file, then verify latest GitHub `main`.
-
-Do **not** rely on chat memory over repository state.
-
-Do **not**:
-- rebuild v0.6.8 unless a defect is actually found;
-- start v0.6.9 before the exact v0.6.8 two-phase physical test is reviewed;
-- mark a physical gate PASS from static/build evidence only;
-- require a successfully transferred remote JPG to still exist on the glasses after GET;
-- uninstall or clear app data between v0.6.8 Phase 1 and Phase 2.
-
-GitHub physical evidence is authoritative.
-
----
-
-## 2. Project goal
-
-Replace the Cyan transfer layer with a minimal Android transfer app for AIMB-G1 glasses:
-
-- glasses perform capture;
-- phone transfers and stores media locally;
-- deterministic local numbering;
-- no cloud dependency;
-- privacy-safe transfer bookkeeping;
-- restart-safe no-duplicate behavior.
-
-Current work is still G6A single-JPG persistent import/restart proof.
-
----
+> Historical record only. All candidate builds, procedures, permissions and pending actions below refer to earlier project states. The current handover above takes precedence.
 
 ## 3. Frozen protocol / transport facts
 
@@ -136,7 +116,7 @@ Physical result:
 Evidence:
 `releases/v0.6.6/builds/run-36895589975-attempt-1/reports/2026-10-01_G6A_V0_6_6_POST_GET_INVENTORY_MISMATCH_REPRODUCED.md`
 
-### v0.6.7 — remote consumption semantics physically proven
+### v0.6.7 — catalog disappearance after the completed session
 
 Exact build:
 - run `36898159938`
@@ -149,7 +129,7 @@ Physical sequence:
 - one capture: 12 images / 12 JPG;
 - pre-GET fresh reconnect: still 12 JPG;
 - exactly one JPG GET: HTTP 200, 599645 bytes, JPEG SOI/EOI PASS;
-- immediate post-GET inventory: 11 images;
+- inventory observed during EXIT before local group removal: 11 images;
 - fresh post-GET reconnect: 11 images;
 - fresh catalog: 11 JPG + 1 OPUS;
 - all 11 baseline JPG identities remained;
@@ -157,9 +137,7 @@ Physical sequence:
 - no explicit delete/mutation command was sent.
 
 Physical conclusion:
-**On the tested AIMB-G1 path, a successful JPG GET consumes/removes the exact transferred JPG from the glasses-side inventory/catalog.**
-
-This resolves the old v0.6.2 restart mismatch. The earlier assumption that a successfully transferred remote JPG must still exist after transfer was wrong.
+**The fresh catalog lacked the transferred entry after the GET and EXIT session.** The same observation could explain the earlier restart mismatch. It does not prove the trigger or physical erasure.
 
 Evidence:
 `releases/v0.6.7/builds/run-36898159938-attempt-1/reports/2026-10-01_G6A_V0_6_7_POST_GET_REMOTE_CONSUMPTION_PHYSICAL_PROOF.md`

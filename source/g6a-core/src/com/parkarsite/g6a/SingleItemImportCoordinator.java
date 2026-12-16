@@ -26,7 +26,10 @@ public final class SingleItemImportCoordinator {
                                                   Source source) throws Exception {
         String opaqueId=OpaqueIdentity.sha256(privateRemoteIdentity);
         ImportRecord existing=ledger.get(opaqueId);
-        if(existing!=null)return existing;
+        if(existing!=null){
+            if(existing.kind()!=MediaKind.JPG)throw new IOException("Conflicting media kind");
+            return existing;
+        }
 
         return archive.importOne(
                 opaqueId,

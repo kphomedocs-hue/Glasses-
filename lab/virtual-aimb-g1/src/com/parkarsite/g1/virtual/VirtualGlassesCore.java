@@ -134,7 +134,7 @@ public final class VirtualGlassesCore {
         if(stage==Stage.OBSERVING){images=img;videos=vid;recordings=rec;}
     }
     public void onSyntheticIpEvent(boolean hasCorrelatedIp) {
-        if(stage==Stage.OBSERVING && groupVerified && hasCorrelatedIp)ipObserved=true;
+        if(stage==Stage.OBSERVING)ipObserved=groupVerified && hasCorrelatedIp;
     }
     public void finishObservation() {
         if(stage==Stage.OBSERVING||stage==Stage.ENTER_PENDING)startExit();

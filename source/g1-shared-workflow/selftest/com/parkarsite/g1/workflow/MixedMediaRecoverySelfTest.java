@@ -145,6 +145,14 @@ public final class MixedMediaRecoverySelfTest {
         check(Files.isRegularFile(legacyDay.resolve("0009.jpg"))
             &&Files.isRegularFile(legacy.resolve(legacyId+".txn")),
             "old source and ledger unmodified");
+        // An old file without a journal still reserves a number. Simulate a recovered
+        // legacy record before exercising other imports on the same archive.
+        try{migration.recover();throw new AssertionError("ownerless file looked safe");}
+        catch(IOException expected){}
+        String recoveredId=id("OLD-NUMBERED-FILE");
+        String hash=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(jpg()));
+        Files.writeString(legacy.resolve(recoveredId+".txn"),
+            "TXN1\t"+recoveredId+"\t2026-10-14/0009.jpg\tCOMMITTED\t"+jpg().length+"\t"+hash+"\n");
         // An uncommitted legacy numbering reservation WITHOUT a final file
         // must still reserve its daily ordinal in the new mixed namespace.
         String pendingId=id("PENDING-LEGACY-JPG");
@@ -175,6 +183,91 @@ public final class MixedMediaRecoverySelfTest {
             &&x.outcome()==MixedMediaRecoveryStore.Recovery.MANUAL_REVIEW),
             "corrupt committed receipt is manual review, no automatic GET");
 
+        var travel=new MixedMediaRecoveryStore(storeRoot,ZoneOffset.UTC);
+        check(travel.committedAndIntact(d),"travel must preserve a near-midnight receipt");
+        check(travel.prepare(d,MixedMediaRecoveryStore.Kind.JPG,after,olderCapture).equals(t4),
+            "original day is stable across a time zone change");
+        var newSlot=travel.prepare(id("AFTER-TRAVEL"),MixedMediaRecoveryStore.Kind.OPUS,after,olderCapture);
+        check(newSlot.relativePath().equals("2026-10-12/0004.opus"),"new reservation uses current local day");
+        var oldRoot=Files.createTempDirectory("legacy-mm2-");
+        var oldStore=new MixedMediaRecoveryStore(oldRoot,ZoneOffset.UTC);
+        String oldId=id("MM2");
+        var oldJournal=oldRoot.resolve(".mixed-journals/"+oldId+".txn");
+        String row="MM2\t"+oldId+"\tJPG\t2026-10-13/0001.jpg\tPREPARED\t"+after+"\t0\t0\t-\n";
+        Files.writeString(oldJournal,row);
+        check(oldStore.prepare(oldId,MixedMediaRecoveryStore.Kind.JPG,after,0).relativePath()
+            .equals("2026-10-13/0001.jpg"),"older format reopens across zones");
+        Files.writeString(oldJournal,row.replace("2026-10-13","2026-10-16"));
+        try { oldStore.recover(); throw new AssertionError("impossible old date"); }
+        catch(IOException expected) {}
+
+        var isolate=Files.createTempDirectory("mixed-integrity-");
+        var protectedStore=new MixedMediaRecoveryStore(isolate,zone);
+        String orphanId=id("MIXED-ORPHAN");
+        Path orphanReceipt=isolate.resolve(".mixed-receipts/"+orphanId+".receipt");
+        var ready=protectedStore.prepare(orphanId,MixedMediaRecoveryStore.Kind.JPG,before,olderCapture);
+        Files.writeString(orphanReceipt,"unresolved");
+        var calls=new AtomicInteger();
+        try {
+            protectedStore.execute(ready,jpg().length,out->{calls.incrementAndGet();out.write(jpg());},at->{});
+        } catch(IOException expected) {}
+        check(calls.get()==0,"conflicting receipt must prevent source invocation");
+        Files.delete(isolate.resolve(".mixed-journals/"+orphanId+".txn"));
+        try {
+            protectedStore.prepare(orphanId,MixedMediaRecoveryStore.Kind.JPG,before,olderCapture);
+            throw new AssertionError("orphan mixed receipt allowed new reservation");
+        } catch(IOException expected) {}
+        try {
+            protectedStore.recover();
+            throw new AssertionError("orphan receipt hidden in empty archive");
+        } catch(IOException expected) {}
+        check(Files.readString(orphanReceipt).equals("unresolved"),"conflict preserved for review");
+        Files.delete(orphanReceipt);
+        Files.writeString(isolate.resolve(".mixed-parts/"+orphanId+".part"),"partial");
+        try {
+            protectedStore.recover();
+            throw new AssertionError("orphan partial file appeared safe");
+        } catch(IOException expected) {}
+
+        Path invalidRoot=Files.createTempDirectory("invalid-legacy-");
+        var invalidStore=new MixedMediaRecoveryStore(invalidRoot,ZoneOffset.UTC);
+        Path invalidJournal=Files.createDirectory(invalidRoot.resolve(".transactions")).resolve(legacyId+".txn");
+        for(String invalidRow:List.of("2026-02-31/0001.jpg\tPREPARED\t0\t-",
+                "2026-10-15/0000.jpg\tPREPARED\t0\t-",
+                "2026-10-15/0001.jpg\tUNKNOWN\t0\t-",
+                "2026-10-15/0001.jpg\tCOMMITTED\t0\t-")){
+            Files.writeString(invalidJournal,"TXN1\t"+legacyId+"\t"+invalidRow+"\n");
+            try{
+                invalidStore.prepare(id("new"),MixedMediaRecoveryStore.Kind.JPG,before,olderCapture);
+                throw new AssertionError("invalid legacy ticket allowed a new reservation");
+            }catch(IOException expected){check(true,"invalid legacy entry rejected");}
+        }
+
+        Path collisionRoot=Files.createTempDirectory("mixed-slot-");
+        var slots=new MixedMediaRecoveryStore(collisionRoot,zone);
+        var one=slots.prepare(id("one"),MixedMediaRecoveryStore.Kind.JPG,before,0);
+        var other=slots.prepare(id("two"),MixedMediaRecoveryStore.Kind.MP4,before,0);
+        Path otherRow=collisionRoot.resolve(".mixed-journals/"+other.opaqueId()+".txn");
+        Files.writeString(otherRow,Files.readString(otherRow).replace("0002.mp4","0001.mp4"));
+        try{
+            slots.execute(one,jpg().length,out->{throw new AssertionError("duplicate ordinal read");},at->{});
+            throw new AssertionError("duplicate ordinal accepted");
+        }catch(IOException expected){}
+        try{slots.recover();throw new AssertionError("duplicate ordinal on restart");}
+        catch(IOException expected){}
+        check(Files.notExists(collisionRoot.resolve(one.relativePath())),"collision stopped before promotion");
+
+        Path lateRoot=Files.createTempDirectory("mixed-late-file-");
+        var late=new MixedMediaRecoveryStore(lateRoot,zone);
+        var prepared=late.prepare(id("late"),MixedMediaRecoveryStore.Kind.JPG,before,0);
+        Path latePart=lateRoot.resolve(".mixed-parts/"+prepared.opaqueId()+".part");
+        try{
+            late.execute(prepared,jpg().length,out->{throw new AssertionError("late collision read");},at->{
+                if(at==MixedMediaRecoveryStore.Barrier.AFTER_FETCH_MARK)Files.writeString(latePart,"preserve");
+            });
+            throw new AssertionError("late partial overwritten");
+        }catch(IOException expected){}
+        check(Files.readString(latePart).equals("preserve"),"late partial bytes survive");
         System.out.println("V4-12-MIXED-DURABLE PASS ("+checks+" assertions)");
     }
 }

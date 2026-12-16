@@ -79,6 +79,21 @@ public final class OfflineCoreSelfTest {
                     &&!text.contains("importSyntheticFixture"),
                 "shipping-facing API must not expose byte source or fixture permit");
         }
+        Path lost=Files.createTempDirectory("lost-identity");
+        var data=new MixedMediaRecoveryStore(lost.resolve("KSiteCapture"),ZONE);
+        String lostId=identity("lost");
+        var t=data.prepare(lostId,MixedMediaRecoveryStore.Kind.JPG,1760227200000L,0);
+        data.execute(t,jpg().length,out->out.write(jpg()),at->{});
+        Files.delete(lost.resolve("KSiteCapture/.mixed-journals/"+lostId+".txn"));
+        Files.delete(lost.resolve("KSiteCapture/.mixed-receipts/"+lostId+".receipt"));
+        var unknown=new SiteCaptureOfflineCore(lost,ZONE).inspectAndRecoverLocalOnly();
+        must(unknown.mode()==SiteCaptureOfflineCore.Mode.REVIEW_REQUIRED,"final-only archive looked empty");
+        try{
+            var again=data.prepare(lostId,MixedMediaRecoveryStore.Kind.JPG,1760227200000L,0);
+            data.execute(again,jpg().length,out->{throw new AssertionError("unidentified final reread");},at->{});
+            throw new AssertionError("orphan final was ignored");
+        }catch(IOException expected){}
+        must(Files.size(lost.resolve("KSiteCapture/"+t.relativePath()))==jpg().length,"orphan preserved");
         System.out.println("V4-SITE-CAPTURE-OFFLINE PASS ("+checks+" assertions)");
     }
 }

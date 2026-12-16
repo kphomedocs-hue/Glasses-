@@ -42,9 +42,13 @@ public final class VirtualLabPolicies {
       clock.deadline("group-discovery",16_000,()->{if(state==State.DISCOVERING||state==State.CANDIDATE)cleanup();});
     }
     public void peers(int plausible){
+      if(state==State.CANDIDATE||state==State.GROUP_VERIFIED){
+        if(plausible!=1)cleanup();
+        return;
+      }
       if(state!=State.DISCOVERING)return;
       if(plausible==1)state=State.CANDIDATE;
-      else if(plausible>1)cleanup();
+      else if(plausible!=0)cleanup();
     }
     /** Simulated membership and local Network binding; NOT device authentication. */
     public void formed(boolean selectedMember,boolean bound){
@@ -94,7 +98,7 @@ public final class VirtualLabPolicies {
         String inner=m.group(1).trim();
         if(!inner.isEmpty()){
           // Only the synthetic {files:[{path:"..."}]} schema; reject other fields/escapes.
-          for(String item:inner.split("(?<=}),\\s*(?=\\{)",-1)){
+          for(String item:inner.split("(?<=\\}),\\s*(?=\\{)",-1)){
             Matcher match=JSON_ITEM.matcher(item);require(match.matches());
             lines.add(match.group(1));
           }
@@ -103,17 +107,20 @@ public final class VirtualLabPolicies {
       List<Entry> entries=new ArrayList<>();Set<String> seen=new HashSet<>();
       int duplicate=0,blank=0;
       for(String line:lines){
-        String path=line.trim();
+        String path=line;
         if(path.isEmpty()){blank++;continue;}
-        require(path.matches("[A-Za-z0-9_./-]{1,200}")
-          &&!path.startsWith("/")&&!path.startsWith(".")&&!path.contains("..")
-          &&!path.contains("//")&&!path.contains("\\")&&!path.contains(":"));
+        require(validMediaPath(path));
         MediaKind kind=kindOf(path);
         require(kind!=null);
         if(!seen.add(path)){duplicate++;continue;}
         entries.add(new Entry(path,kind));
       }
       return new Result(List.copyOf(entries),duplicate,blank);
+    }
+    static boolean validMediaPath(String path){
+      return path!=null&&path.matches("[A-Za-z0-9_./-]{1,200}")&&kindOf(path)!=null
+        &&!path.startsWith("/")&&!path.startsWith(".")&&!path.contains("..")
+        &&!path.contains("//")&&!path.contains("/.");
     }
     public static MediaKind kindOf(String path){
       if(path==null)return null;
@@ -128,7 +135,7 @@ public final class VirtualLabPolicies {
   /** One source delta; never equates first/last index or inventory count alone to identity. */
   public static final class Capture {
     private final Set<String> baseline;
-    private boolean selected;
+    private String pinnedPath;
     private String selectedPath;
     public Capture(Catalog.Result before){
       require(before.duplicates()==0);
@@ -136,6 +143,7 @@ public final class VirtualLabPolicies {
       for(Entry e:before.entries())baseline.add(e.path());
     }
     public Decision inspect(Catalog.Result after,Integer expectedImageCount){
+      selectedPath=null;
       if(after.duplicates()>0)return Decision.AMBIGUOUS;
       Set<String> fresh=new HashSet<>();
       int jpg=0;
@@ -151,8 +159,8 @@ public final class VirtualLabPolicies {
       if(fresh.size()!=1)return Decision.AMBIGUOUS;
       String path=fresh.iterator().next();
       if(Catalog.kindOf(path)!=MediaKind.JPG)return Decision.BLOCK;
-      if(selected&&!selectedPath.equals(path))return Decision.AMBIGUOUS;
-      selected=true;selectedPath=path;return Decision.ALLOW;
+      if(pinnedPath!=null&&!pinnedPath.equals(path))return Decision.AMBIGUOUS;
+      pinnedPath=path;selectedPath=path;return Decision.ALLOW;
     }
     public String selected(){return selectedPath;} // local only; never print in reports
   }
@@ -167,8 +175,7 @@ public final class VirtualLabPolicies {
                           String method,String relativePath,boolean hasRange){
       if(marked)return Decision.REMOTE_UNCERTAIN;
       if(!networkVerified||!policyPermitsRead||hasRange||!"GET".equals(method)
-           ||Catalog.kindOf(relativePath)==null ||relativePath.startsWith("/")
-           ||relativePath.contains("..")||relativePath.contains(":"))return Decision.BLOCK;
+           ||!Catalog.validMediaPath(relativePath))return Decision.BLOCK;
       requestedKind=Catalog.kindOf(relativePath);
       marked=true;outcome=Decision.REMOTE_UNCERTAIN;return Decision.ALLOW;
     }
@@ -248,7 +255,8 @@ public final class VirtualLabPolicies {
     }
     public boolean knownReceipt(String opaqueId){return receipts.contains(opaqueId);}
     public Decision verifyIdentity(String opaqueId,String priorRemoteFingerprint,String newRemoteFingerprint){
-      if(!ids.containsKey(opaqueId))return Decision.BLOCK;
+      if(!ids.containsKey(opaqueId)||priorRemoteFingerprint==null||priorRemoteFingerprint.isBlank()
+          ||newRemoteFingerprint==null||newRemoteFingerprint.isBlank())return Decision.BLOCK;
       return Objects.equals(priorRemoteFingerprint,newRemoteFingerprint)?Decision.ALLOW:Decision.MANUAL_REVIEW;
     }
     public int reservations(){return paths.size();}
@@ -279,28 +287,24 @@ public final class VirtualLabPolicies {
       return !hasSimulatorEndpoint&&!internetPermission&&!debugTestMenu&&releaseGatePhysicalPassed;
     }
     public static boolean allowHttp(String method,boolean hasRange,boolean redirect,String target){
-      return "GET".equals(method)&&!hasRange&&!redirect&&target!=null
-               &&target.matches("[A-Za-z0-9_./-]{1,200}")&&!target.contains("..")
-               &&!target.startsWith("/");
+      return "GET".equals(method)&&!hasRange&&!redirect&&Catalog.validMediaPath(target);
     }
     /** Sanitise before logging, not after creating a public artifact. */
+    private static final Pattern MAC = Pattern.compile(
+            "(?i)(?<![0-9a-f])(?:[0-9a-f]{2}[:_-]){5}[0-9a-f]{2}(?![0-9a-f])");
+    private static final Pattern SECRET_FIELD = Pattern.compile(
+            "(?i)\\b(password|passphrase|psk|token|secret|ssid|bssid|serial(?:[ _-]+number)?|bluetooth[ _-]+address)[\"']?[ \\t]*[:=][^\\r\\n]*");
+    private static final Pattern PRIVATE_LINE = Pattern.compile(
+            "(?im)^(?=[^\\r\\n]*(?:@|\\.(?:jpe?g|mp4|opus)\\b|/storage/|/data/user/|file:/|(?<!\\d)(?:\\d{1,3}\\.){3}\\d{1,3}(?!\\d)))[^\\r\\n]*");
+
     public static String redact(String raw){
       if(raw==null)return "";
-      String clean=raw.replaceAll("(?i)(?:[0-9a-f]{2}:){5}[0-9a-f]{2}","[REDACTED_MAC]");
-      clean=clean.replaceAll("(?i)\\b[a-z0-9_.+-]+@[a-z0-9.-]+\\.[a-z]{2,}\\b","[REDACTED_EMAIL]");
-      clean=clean.replaceAll("\\b(?:[0-9]{1,3}\\.){3}[0-9]{1,3}\\b","[REDACTED_IP]");
-      clean=clean.replaceAll("(?i)\\b(?:ssid|password|token|passphrase)\\s*[:=]\\s*(?:\\\"[^\\\"]*\\\"|'[^']*'|[^\\s,;]+)","[REDACTED_SECRET]");
-      clean=clean.replaceAll("(?i)(?:/[^\\s:]+)+\\.(?:jpg|mp4|opus)","[REDACTED_PATH]");
-      clean=clean.replaceAll("(?i)\\b(?:[a-z0-9_-]+/)+[a-z0-9_.-]+\\.(?:jpg|mp4|opus)\\b","[REDACTED_PATH]");
-      return clean;
+      String clean=MAC.matcher(raw).replaceAll("[REDACTED_MAC]");
+      clean=SECRET_FIELD.matcher(clean).replaceAll("[REDACTED_SECRET]");
+      return PRIVATE_LINE.matcher(clean).replaceAll("[REDACTED_PRIVATE]");
     }
     public static boolean safeReport(String report){
-      if(report==null)return false;
-      return !Pattern.compile("(?i)(?:[0-9a-f]{2}:){5}[0-9a-f]{2}").matcher(report).find()
-        &&!report.matches("(?s).*(?:/[^\\s:]+)+\\.(?:jpg|mp4|opus).*")
-        &&!Pattern.compile("(?i)\\b[a-z0-9_.+-]+@[a-z0-9.-]+\\.[a-z]{2,}\\b").matcher(report).find()
-        &&!Pattern.compile("\\b(?:[0-9]{1,3}\\.){3}[0-9]{1,3}\\b").matcher(report).find()
-        &&!Pattern.compile("(?i)\\b(?:ssid|password|token|passphrase)\\s*[:=]").matcher(report).find();
+      return report!=null&&report.equals(redact(report));
     }
   }
 }

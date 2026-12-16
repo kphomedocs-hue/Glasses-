@@ -21,6 +21,7 @@ public final class SharedObservationController {
     private final SharedTransferContracts.DeadlineScheduler deadlines;
     private SharedTransferContracts.Stage stage=SharedTransferContracts.Stage.IDLE;
     private Result result=Result.NONE;
+    private String observedPeer;
     private boolean lifecycleStarted, exitRequested, candidateObserved;
     private SharedTransferContracts.Cancellation observeDeadline, exitDeadline;
 
@@ -37,7 +38,15 @@ public final class SharedObservationController {
     public synchronized SharedTransferContracts.Stage stage() { return stage; }
     public synchronized Result result() { return result; }
     /** Observation is NOT identity authentication. Never use as permission to connect. */
-    public synchronized boolean candidateObserved() { return candidateObserved; }
+    public synchronized boolean candidateObserved() {
+        return stage==SharedTransferContracts.Stage.OBSERVING && candidateObserved;
+    }
+
+    /** Read one current snapshot under the same lock as timeout and exit handling. */
+    synchronized String currentCandidate() {
+        refreshPeerCandidates();
+        return candidateObserved() ? observedPeer : null;
+    }
     public boolean physicalConnectAuthorized() { return false; }
     public boolean remoteMediaGetAuthorized() { return false; }
 
@@ -62,10 +71,12 @@ public final class SharedObservationController {
         if(stage!=SharedTransferContracts.Stage.OBSERVING) return;
         try {
             List<SharedTransferContracts.PeerEvidence> snapshot=peer.snapshot();
-            candidateObserved=snapshot!=null && snapshot.size()==1
-                && snapshot.get(0)!=null && snapshot.get(0).complete();
+            var only=snapshot!=null && snapshot.size()==1 ? snapshot.get(0) : null;
+            candidateObserved=stage==SharedTransferContracts.Stage.OBSERVING && only!=null && only.complete();
+            observedPeer=candidateObserved ? only.opaquePeerId() : null;
         } catch (RuntimeException failure) {
             candidateObserved=false;
+            observedPeer=null;
         }
     }
 
@@ -111,6 +122,8 @@ public final class SharedObservationController {
     }
     private void requestExitSafely() {
         if(stage!=SharedTransferContracts.Stage.OBSERVING || exitRequested) return;
+        observedPeer=null;
+        candidateObserved=false;
         exitRequested=true;
         stage=SharedTransferContracts.Stage.EXITING;
         cancelObservation();

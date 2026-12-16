@@ -41,7 +41,7 @@ jobs:
         run: |
           set -euo pipefail
           grep -Fq 'normalized.equals(TARGET_NAME) || normalized.startsWith(TARGET_NAME + "_")' app/src/main/java/com/parkarsite/g1discovery/MainActivity.java
-          ! grep -Fq 'TARGET_NAME.equalsIgnoreCase(name.trim())' app/src/main/java/com/parkarsite/g1discovery/MainActivity.java
+          if grep -Fq 'TARGET_NAME.equalsIgnoreCase(name.trim())' app/src/main/java/com/parkarsite/g1discovery/MainActivity.java; then exit 1; else test "$?" -eq 1 || exit 2; fi
           echo "PASS: AIMB-G1 and AIMB-G1_* names are accepted"
       - name: Read-only safety audit
         shell: bash

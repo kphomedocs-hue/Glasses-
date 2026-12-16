@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 : "${RUNNER_TEMP:?}"; : "${GITHUB_WORKSPACE:?}"; : "${GITHUB_SHA:?}"; : "${GITHUB_RUN_ID:?}"
-cd "$GITHUB_WORKSPACE"; git pull --rebase origin main
+cd "$GITHUB_WORKSPACE"
+# Historical builds must never replace evidence or switch the source revision.
+if [[ -L releases || -e releases/v0.4.0 || -L releases/v0.4.0 ]]; then
+  echo "Refusing to replace frozen releases/v0.4.0" >&2
+  exit 1
+fi
+test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 SRC="source/v0.4.0"; REL="releases/v0.4.0"; mkdir -p "$REL"
 APK="$RUNNER_TEMP/g4a/K_G1_P2P_Association_Probe_v0_4_0.apk"; LINT="$RUNNER_TEMP/g4a/lint-results-debug.html"
 python3 - <<'PY'

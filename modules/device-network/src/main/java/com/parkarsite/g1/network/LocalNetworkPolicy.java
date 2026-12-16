@@ -28,7 +28,8 @@ public final class LocalNetworkPolicy {
     }
 
     public static boolean isPrivateIpv4(String host) {
-        String[] p = host.split("\\.");
+        if (host == null) return false;
+        String[] p = host.split("\\.", -1);
         if (p.length != 4) return false;
         int[] n = new int[4];
         for (int i = 0; i < 4; i++) {

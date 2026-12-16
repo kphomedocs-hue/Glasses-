@@ -19,7 +19,7 @@ public final class SharedTransferContracts {
     public record MediaDescriptor(String opaqueIdentity, MediaKind kind, long expectedBytes, long captureEpochMs) {
         public MediaDescriptor {
             Objects.requireNonNull(kind); Objects.requireNonNull(opaqueIdentity);
-            if (opaqueIdentity.isBlank() || expectedBytes <= 0 || expectedBytes > 33_554_432L)
+            if (opaqueIdentity.isBlank() || captureEpochMs < 0 || expectedBytes <= 0 || expectedBytes > 33_554_432L)
                 throw new IllegalArgumentException("Invalid media descriptor");
         }
     }
