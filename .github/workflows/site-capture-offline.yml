@@ -4,6 +4,7 @@ on:
     paths:
       - 'apps/site-capture/**'
       - 'source/g1-shared-workflow/src/**'
+      - 'source/g6a-recovery-core/src/**'
       - '.github/workflows/site-capture-offline.yml'
   workflow_dispatch:
 permissions:
@@ -25,6 +26,7 @@ jobs:
           javac --release 17 -d "$RUNNER_TEMP/offline-site-capture-classes" \
             source/g1-shared-workflow/src/com/parkarsite/g1/workflow/MixedMediaRecoveryStore.java \
             apps/site-capture/src/main/java/com/parkarsite/g1/sitecapture/SiteCaptureOfflineCore.java \
+            source/g6a-recovery-core/src/com/parkarsite/g6a/recovery/RecoveryImportStore.java \
             apps/site-capture/src/test/java/com/parkarsite/g1/sitecapture/OfflineCoreSelfTest.java
           java -cp "$RUNNER_TEMP/offline-site-capture-classes" com.parkarsite.g1.sitecapture.OfflineCoreSelfTest
           if grep -REn 'java[.]net[.]|android[.]bluetooth|WifiP2p|HttpURLConnection|\.streamOnce\(|\.writeOnce\(' apps/site-capture/src/main; then
