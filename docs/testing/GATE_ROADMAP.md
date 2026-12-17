@@ -8,6 +8,8 @@ Keep originals on the glasses and all live transfer paths disabled. Earlier test
 
 The [V5.8 evidence review](../research/V5_8_INVENTORY_BEFORE_GROUP_REMOVAL_2026-12-17.md) places the count drop before the phone requested group removal. Only the subsequent catalog identified the missing JPG. Preservation remains unproven. Exact installed firmware revisions and manufacturer retention semantics are still missing. [Archive compatibility and Android checks](results/2026-12-17_ARCHIVE_COMPATIBILITY_AND_ANDROID.md) improve offline recovery and provide compile and lint evidence only for the new Android builds. They do not close a hardware gate.
 
+[V5.9 firmware evidence](../research/V5_9_FIRMWARE_EVIDENCE_AND_AUTOSAVE_2026-12-17.md) and the [field audit](results/2026-12-17_V5_9_CYAN_VERSION_FIELD_AUDIT.md) show that the About screen may shorten cached firmware values. The installed pair is still unknown. Cyan Autosave controls the phone gallery copy. The manual describes a low-battery pause without guaranteeing source retention or safe replay.
+
 See the [current checkpoint](../../LATEST_CHECKPOINT.md) for the next evidence needed.
 
 ## G0 — software/recovery readiness

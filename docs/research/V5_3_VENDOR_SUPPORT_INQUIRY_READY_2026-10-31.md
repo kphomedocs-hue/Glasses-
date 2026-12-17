@@ -1,6 +1,8 @@
 # V5.3 — AIMB-G1 vendor support inquiry prepared
 
-2026-10-31. Research and recipient verification only; **not sent**.
+2026-10-31 · **Not sent.**
+
+> **Retired. Do not send.** The owner declined outreach after this draft was prepared. Account connectivity does not authorize an inquiry. The historical plan below is superseded by the [current handover](../../00_NEXT_CHAT_HANDOVER.md).
 
 ## Verified channel and scope
 
@@ -31,6 +33,6 @@ Please provide documentation or a written explanation for the exact model and fi
 Regards,
 Kartik Verma
 
-## Decision and next action
+## Historical decision, superseded
 
-The user selected `kphomedocs@gmail.com` as sender. That Gmail account is not connected in the current workspace, so no email was sent or drafted in another account. Once it is connected, send this verified request, record the Gmail message ID privately, and wait for a response. Assess any reply using the acceptance bar in `docs/research/V5_2_MANUFACTURER_TRANSFER_PRESERVATION_EVIDENCE_2026-10-31.md`. Keep real media GET disabled, C3 NO-GO, G6A OPEN and G6B BLOCKED. No physical tests or APK installation.
+The draft was never sent. The decision to avoid external inquiries remains in effect. See the [updated evidence review](V5_9_FIRMWARE_EVIDENCE_AND_AUTOSAVE_2026-12-17.md).

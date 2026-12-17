@@ -8,7 +8,8 @@ Preserve the originals on the glasses. Live transfer stays disabled. No physical
 
 - [V5.8 evidence and alternatives](docs/research/V5_8_INVENTORY_BEFORE_GROUP_REMOVAL_2026-12-17.md) finds that the phone recorded 11 images during EXIT before requesting group removal. The subsequent fresh catalog lacked the new JPG. GET, stream closure, transfer-dependent EXIT and firmware timing are still unresolved. Catalog absence does not establish erasure. No reviewed option guarantees original retention on this unit.
 - [PR #12](https://github.com/kphomedocs-hue/Glasses-/pull/12) covers [nine repair groups](docs/testing/results/2026-12-16_OFFLINE_CODE_REVIEW.md) and [three more archive defects, 24 historical MM2 cases and two Android builds](docs/testing/results/2026-12-17_ARCHIVE_COMPATIBILITY_AND_ANDROID.md). Do not downgrade a mixed MM2/MM3 archive. API 37 compile and lint results supply no new runtime or hardware evidence.
-- Next evidence to look for in existing records is the exact firmware pair and a corresponding manufacturer specification, or a device trace that distinguishes download completion from catalog changes. Keep all physical gates unchanged.
+- [V5.9 firmware evidence](docs/research/V5_9_FIRMWARE_EVIDENCE_AND_AUTOSAVE_2026-12-17.md) and [62 targeted checks](docs/testing/results/2026-12-17_V5_9_CYAN_VERSION_FIELD_AUDIT.md) identify separate main and Wi-Fi version fields. The About display can omit parts of both. The full history search found no installed pair. Autosave controls the phone gallery copy. The reported hardware revision remains `AM01SPG1_V1.4`.
+- Await materially new evidence such as a dated, complete record tied to this unit and matching documentation, or an existing device trace. Recheck byte retention, visibility after reconnect and interrupted transfer behavior separately. All physical gates remain unchanged.
 
 ## Project
 K Site Capture / AIMB-G1 glasses integration
