@@ -51,7 +51,9 @@ public final class MixedMediaRecoveryStore {
         lock=this.root.resolve(".single-writer.lock");
     }
     // Missing journals do not erase evidence of earlier imports. Leave debris for review.
-    private record Index(Map<String,Ticket> tickets,Map<String,Long> maxima) {}
+    private record LegacyTicket(String relativePath, State state, long bytes, String digest) {}
+    private record Index(Map<String,Ticket> tickets, Map<String,Long> maxima,
+                         Map<String,LegacyTicket> legacyTickets) {}
     private static void reserveSlot(Map<String,String> slots,Map<String,Long> maxima,String relative)throws IOException{
         String day=relative.substring(0,10);
         long number=seq(relative);
@@ -86,7 +88,7 @@ public final class MixedMediaRecoveryStore {
                 }
             }
         }
-        indexLegacy(slots,maxima,tickets.keySet());
+        Map<String,LegacyTicket> legacyTickets=indexLegacy(slots,maxima,tickets.keySet());
         try(DirectoryStream<Path> days=Files.newDirectoryStream(root)){
             for(Path directory:days){
                 String date=directory.getFileName().toString();
@@ -107,7 +109,7 @@ public final class MixedMediaRecoveryStore {
                 }
             }
         }
-        return new Index(tickets,maxima);
+        return new Index(tickets,maxima,legacyTickets);
     }
     private static void checkTarget(Path dest) throws IOException {
         Path directory = dest.getParent();
@@ -250,8 +252,10 @@ public final class MixedMediaRecoveryStore {
         }
         return false;
     }
-    private void indexLegacy(Map<String,String> slots,Map<String,Long> maxima,Set<String> mixedIds)throws IOException {
-        if(Files.notExists(legacy,LinkOption.NOFOLLOW_LINKS))return;
+    private Map<String,LegacyTicket> indexLegacy(Map<String,String> slots,Map<String,Long> maxima,
+                                                 Set<String> mixedIds)throws IOException {
+        Map<String,LegacyTicket> tickets=new LinkedHashMap<>();
+        if(Files.notExists(legacy,LinkOption.NOFOLLOW_LINKS))return tickets;
         if(!Files.isDirectory(legacy,LinkOption.NOFOLLOW_LINKS))throw new IOException("Unexpected legacy journals");
         try(DirectoryStream<Path> entries=Files.newDirectoryStream(legacy)){
             for(Path entry:entries){
@@ -263,10 +267,13 @@ public final class MixedMediaRecoveryStore {
                     || !entry.getFileName().toString().equals(v[1]+".txn")
                     || !v[2].matches("[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9]{4,}\\.jpg"))
                     throw new IOException("Unrecognized legacy ledger; migration blocked");
+                long bytes;
+                State state;
                 try{
                     LocalDate.parse(v[2].substring(0,10));
-                    long number=seq(v[2]),bytes=Long.parseLong(v[4]);
-                    State state=State.valueOf(v[3]);
+                    long number=seq(v[2]);
+                    bytes=Long.parseLong(v[4]);
+                    state=State.valueOf(v[3]);
                     boolean pending=state==State.PREPARED||state==State.FETCH_MAY_HAVE_STARTED;
                     if(number<1||number>Integer.MAX_VALUE
                             ||(pending ? bytes!=0||!v[5].equals("-")
@@ -277,7 +284,74 @@ public final class MixedMediaRecoveryStore {
                 }
                 if(mixedIds.contains(v[1]))throw new IOException("Identity exists in both stores");
                 reserveSlot(slots,maxima,v[2]);
+                tickets.put(v[1],new LegacyTicket(v[2],state,bytes,v[5]));
             }
+        }
+        return tickets;
+    }
+
+    /** Classify legacy JPGs using the same byte and marker checks as mixed JPGs. */
+    private List<Result> inspectLegacy(Index index)throws IOException {
+        Path quarantine=root.resolve(".quarantine");
+        Set<String> orphanIds=new LinkedHashSet<>();
+        Set<String> unfinishedIds=new HashSet<>();
+        for(Path directory:List.of(legacyReceipts,quarantine)){
+            if(Files.notExists(directory,LinkOption.NOFOLLOW_LINKS))continue;
+            if(!Files.isDirectory(directory,LinkOption.NOFOLLOW_LINKS))
+                throw new IOException("Invalid legacy archive directory");
+            String suffix=directory.equals(legacyReceipts)?".receipt":".part";
+            try(DirectoryStream<Path> entries=Files.newDirectoryStream(directory)){
+                for(Path entry:entries){
+                    String name=entry.getFileName().toString();
+                    boolean interruptedWrite=name.endsWith(suffix+".next");
+                    String tail=interruptedWrite?suffix+".next":suffix;
+                    if(name.length()!=64+tail.length()||!name.endsWith(tail)
+                            ||!name.substring(0,64).matches("[0-9a-f]{64}")
+                            ||!Files.isRegularFile(entry,LinkOption.NOFOLLOW_LINKS))
+                        throw new IOException("Invalid legacy archive metadata");
+                    String id=name.substring(0,64);
+                    if(index.tickets().containsKey(id))
+                        throw new IOException("Identity has evidence in both archives");
+                    if(!index.legacyTickets().containsKey(id))orphanIds.add(id);
+                    if(interruptedWrite)unfinishedIds.add(id);
+                }
+            }
+        }
+        List<Result> results=new ArrayList<>();
+        for(String id:orphanIds)results.add(new Result(id,Recovery.MANUAL_REVIEW));
+        for(var item:index.legacyTickets().entrySet()){
+            String id=item.getKey();
+            LegacyTicket ticket=item.getValue();
+            Path dest=root.resolve(ticket.relativePath());
+            Path receipt=legacyReceipts.resolve(id+".receipt");
+            boolean hasPart=!Files.notExists(quarantine.resolve(id+".part"),LinkOption.NOFOLLOW_LINKS);
+            boolean hasReceipt=!Files.notExists(receipt,LinkOption.NOFOLLOW_LINKS);
+            Recovery outcome=Recovery.MANUAL_REVIEW;
+            if(!unfinishedIds.contains(id)){
+                switch(ticket.state()){
+                    case PREPARED -> {
+                        if(!hasPart&&!hasReceipt&&Files.notExists(dest,LinkOption.NOFOLLOW_LINKS))
+                            outcome=Recovery.NOT_FETCHED;
+                    }
+                    case FETCH_MAY_HAVE_STARTED -> outcome=Recovery.REMOTE_UNCERTAIN;
+                    case VERIFIED -> { /* Leave staged legacy bytes in place for review. */ }
+                    case COMMITTED -> {
+                        if(!hasPart&&hasReceipt&&legacyMatches(id,ticket,receipt,dest))
+                            outcome=Recovery.COMPLETE;
+                    }
+                }
+            }
+            results.add(new Result(id,outcome));
+        }
+        return results;
+    }
+
+    private static boolean legacyMatches(String id,LegacyTicket ticket,Path receipt,Path dest){
+        String expected="RECEIPT1\t"+id+"\t"+ticket.relativePath()+"\t"+ticket.bytes()+"\t"+ticket.digest()+"\n";
+        try{
+            return utf8(receipt).equals(expected)&&matches(dest,Kind.JPG,ticket.bytes(),ticket.digest());
+        }catch(IOException unreadable){
+            return false;
         }
     }
     /** Conservative migration: legacy identities are never reimported or overwritten. */
@@ -377,8 +451,11 @@ public final class MixedMediaRecoveryStore {
         }
     }
     private static boolean matches(Path file,Ticket ticket)throws IOException{
-        return Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS)&&Files.size(file)==ticket.bytes()
-            &&checksum(file).equals(ticket.digest()) &&shape(file,ticket.kind());
+        return matches(file,ticket.kind(),ticket.bytes(),ticket.digest());
+    }
+    private static boolean matches(Path file,Kind kind,long bytes,String digest)throws IOException{
+        return Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS)&&Files.size(file)==bytes
+            &&checksum(file).equals(digest)&&shape(file,kind);
     }
     /** Journal FETCH marker is fsynced BEFORE Source; after any ambiguity there is no retry. */
     public Ticket execute(Ticket reservation,long expectedBytes,Source source,Fault fault)
@@ -440,7 +517,7 @@ public final class MixedMediaRecoveryStore {
     public List<Result> recover()throws Exception{
         return exclusive(()->{
             Index index=checkArtifacts(true);
-            List<Result> results=new ArrayList<>();
+            List<Result> results=inspectLegacy(index);
             for(Ticket t:index.tickets().values()){
                 Path quarantined=part(t.opaqueId()),dest=finalFile(t);
                 checkTarget(dest);
